@@ -1,0 +1,45 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace config {
+
+constexpr int kSda = 21, kScl = 22;
+constexpr uint8_t kMpuAddress = 0; // Detect 0x68 then 0x69. Set an explicit address if both are wired.
+constexpr uint32_t kI2cHz = 400000; // Use 100000 for a slower communication test.
+constexpr uint16_t kI2cTimeoutMs = 4;
+constexpr uint8_t kDlpf = 4;
+constexpr uint32_t kSampleIntervalUs = 20000;
+constexpr float kSampleRateHz = 1000000.0f / kSampleIntervalUs;
+constexpr int64_t kMaxFusionGapUs = 55000;
+constexpr float kComplementaryAlpha = 0.98f;
+constexpr float kKalmanQ = 0.001f, kKalmanR = 0.03f;
+constexpr size_t kMovingAverageSize = 10;
+constexpr float kAlertThresholdDeg = 0.30f;
+constexpr float kGravityToleranceG = 0.10f;
+constexpr float kMaxFusionPitchDeg = 80.0f;
+constexpr unsigned kCalibrationSamples = 2000;
+constexpr int64_t kCalibrationTimeoutUs = 120000000;
+constexpr unsigned kCalibrationMotionWindow = 50;
+constexpr float kCalibrationGravityToleranceG = 0.12f;
+constexpr float kCalibrationGyroLimitDps = 5.0f;
+constexpr float kCalibrationAccelSdG = 0.008f, kCalibrationGyroSdDps = 0.20f;
+constexpr int64_t kReconnectUs = 1000000;
+constexpr int64_t kSnapshotMaxAgeUs = 400000;
+constexpr uint32_t kBaud = 115200;
+constexpr bool kDevelopmentSerial = false;
+constexpr unsigned kDisplayDecimals = 3;
+constexpr unsigned kPollIntervalMs = 125;
+constexpr char kApSsid[] = "MPU6050-Monitor";
+constexpr char kApPassword[] = ""; // Empty generates a unique passphrase on every boot.
+constexpr uint8_t kApAddress[4] = {192, 168, 4, 1};
+constexpr uint8_t kApChannel = 1, kApMaxClients = 3;
+
+static_assert(kSampleIntervalUs > 0 && kMovingAverageSize > 0, "Invalid sample configuration");
+static_assert(kDlpf >= 1 && kDlpf <= 6, "Choose an enabled MPU6050 DLPF setting");
+static_assert(kDisplayDecimals <= 6, "Display precision exceeds telemetry precision");
+static_assert(sizeof(kApPassword) == 1 || (sizeof(kApPassword) >= 13 && sizeof(kApPassword) <= 64),
+              "Invalid AP passphrase length");
+
+} // namespace config

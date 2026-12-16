@@ -1,26 +1,5 @@
-# Signal Statistics
+# SignalStatistics
 
-## Overview
+**add(value, seconds, reference)** nhận mẫu hữu hạn. Welford tính mean, SD mẫu và RMS. Min/max và peak-to-peak được cập nhật trực tuyến. Hồi quy theo thời gian cho xu hướng °/giờ, có ý nghĩa drift khi giữ tư thế cố định. MAE và RMSE chỉ được tính với cặp có tham chiếu hữu hạn.
 
-Quantifies noise, stability and accuracy at each processing stage.
-
-## Operating principle
-
-Compute mean, standard deviation, minimum, maximum and peak-to-peak range. Use reference angles to compute MAE and RMSE. Record timestamps and compare stages using the same samples.
-
-## Configuration
-
-Suggested tests: stationary recording, known-angle steps, long-duration drift and temperature variation.
-
-## Module structure
-
-- `SignalStatistics.h`: intended public declarations and configuration interface.
-- `SignalStatistics.cpp`: intended implementation.
-
-## Validation and limitations
-
-Low variance does not prove accuracy. Report test duration, sample rate, reference uncertainty and filter settling time.
-
-## Project integration
-
-This module belongs to `read-value-mpu6050-sensor`, an ESP32-based structural inclination monitoring project. This README describes the intended design; verify the actual API and implementation against the source files.
+**JitterHistogram** trả biên trên của bin 100 µs của |jitter| tại percentile yêu cầu. Nếu percentile nằm trong bin tràn từ 20 ms trở lên, báo tối đa quan sát được. Phần mềm báo percentile xấp xỉ với độ phân giải bin.

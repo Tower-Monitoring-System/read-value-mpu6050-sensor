@@ -1,26 +1,3 @@
-# Temperature Compensation
+# TemperatureCompensation
 
-## Overview
-
-Optionally compensates temperature-dependent sensor bias.
-
-## Operating principle
-
-Collect stationary reference data at multiple temperatures, fit per-axis bias models and subtract the estimated bias before sensor fusion.
-
-## Configuration
-
-Coefficients must be obtained experimentally for each sensor. Disabled until characterized.
-
-## Module structure
-
-- `TemperatureCompensation.h`: intended public declarations and configuration interface.
-- `TemperatureCompensation.cpp`: intended implementation.
-
-## Validation and limitations
-
-Do not invent compensation coefficients. The MPU6050 internal temperature is not necessarily ambient temperature.
-
-## Project integration
-
-This module belongs to `read-value-mpu6050-sensor`, an ESP32-based structural inclination monitoring project. This README describes the intended design; verify the actual API and implementation against the source files.
+**configure(TemperatureModel)** cần nhiệt độ hiệu chuẩn gia tốc, miền đã đo và hệ số từng trục tính bằng g/°C hoặc °/s/°C. **apply()** dùng ΔT so với nhiệt độ hiệu chuẩn gia tốc cho nhánh gia tốc và ΔT so với nhiệt độ đo bias gyro của phiên hiện tại cho nhánh tốc độ góc. Nhánh thử nghiệm bỏ đầu ra nếu nhiệt độ hiện tại hoặc nhiệt độ đo bias vượt miền đã xác nhận, hoặc khi chưa có mô hình. T dùng nhiệt độ nội bộ MPU6050.

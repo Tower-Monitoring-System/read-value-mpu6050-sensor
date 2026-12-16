@@ -1,26 +1,7 @@
-# Tilt Calculator
+# TiltCalculator
 
-## Overview
+**fromGravity()** dùng roll = atan2(Ay, Az), pitch = atan2(−Ax, hypot(Ay, Az)) và spatial tilt = atan2(hypot(Ax, Ay), Az). Định nghĩa +Z thẳng đứng, dùng độ ở biên API. Roll không xác định khi vector song song trục X. Vector rỗng hoặc vô hạn cho giá trị không hợp lệ.
 
-Computes roll, pitch and resultant inclination from calibrated measurements.
+**gravityVector()** dựng hướng trọng lực từ roll và pitch. **separation()** tính atan2 của độ lớn tích có hướng và tích vô hướng bằng double để giữ đáp ứng ở góc nhỏ. Góc tổng hợp là góc từ phương +Z hoặc từ vector tham chiếu. MPU6050 6 trục không quan sát được yaw tuyệt đối.
 
-## Operating principle
-
-For a conventional upright sensor frame, roll = atan2(Ay, Az), pitch = atan2(−Ax, sqrt(Ay² + Az²)). Convert radians to degrees. A proposed spatial tilt formula for filtered roll and pitch is acos(clamp(cos(roll) × cos(pitch), −1, 1)), using radians internally.
-
-## Configuration
-
-Output units: degrees. Define mounting orientation and axis conventions explicitly.
-
-## Module structure
-
-- `TiltCalculator.h`: intended public declarations and configuration interface.
-- `TiltCalculator.cpp`: intended implementation.
-
-## Validation and limitations
-
-Spatial tilt is not yaw. For arbitrary mounting, use a reference gravity vector to calculate relative angular displacement. Verify the exact manuscript equation before claiming reproduction.
-
-## Project integration
-
-This module belongs to `read-value-mpu6050-sensor`, an ESP32-based structural inclination monitoring project. This README describes the intended design; verify the actual API and implementation against the source files.
+**paperAxes()** trả hai góc theo thành phần Ax/Ay trong phương trình (4) và (5) của bản thảo. Hai trường roll/pitch trong kết quả hàm này chứa X/Y của bài báo.
