@@ -73,8 +73,7 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere}.testSummary{margin:8px 0}.t
     <label class="field">Filter<select id="mode">
       <option value="0">Raw accelerometer</option><option value="1">Calibrated</option><option value="2">Complementary</option>
       <option value="3">Kalman standalone</option><option value="4">Complementary + Kalman</option>
-      <option value="5" selected>Moving average</option><option value="6">Paper small-angle</option>
-      <option value="7">Median hybrid</option><option value="8">Temperature hybrid</option>
+      <option value="5">Moving average</option><option value="6" selected>Hybrid final</option>
     </select></label>
     <label class="field">DLPF<select id="dlpf"><option value="on">On</option><option value="off">Off</option></select></label>
     <div class="toolbar">
@@ -110,12 +109,12 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere}.testSummary{margin:8px 0}.t
     <h2>Accuracy test</h2>
     <form id="accuracyForm">
       <div class="referenceInputs">
-        <label class="field">Ref. roll (°)<input id="refX" type="number" min="-75" max="75" step="any" required></label>
-        <label class="field">Ref. pitch (°)<input id="refY" type="number" min="-75" max="75" step="any" required></label>
+        <label class="field">Ref. roll (°)<input id="refX" type="number" min="-75" max="75" step="any"></label>
+        <label class="field">Ref. pitch (°)<input id="refY" type="number" min="-75" max="75" step="any"></label>
         <label class="field">Ref. total (°)<input id="refZ" type="number" min="0" max="180" step="any" placeholder="Derived"></label>
         <label class="field">Duration<select id="duration"><option value="30">30 s</option><option value="60" selected>60 s</option></select></label>
       </div>
-      <p class="muted">Use a separate instrument for the reference angles.</p>
+      <p class="muted">Use a separate reference instrument or leave the angles blank for a stability test.</p>
       <div class="toolbar"><button id="startTest" class="primary" type="submit">Start test</button>
         <button id="stopTest" type="button" data-action="reference-stop">Stop test</button>
         <button id="resetTest" type="button" data-action="reference-reset">Reset results</button>
@@ -155,9 +154,11 @@ const metricRows = ['MAE','RMSE','Standard deviation','Peak-to-peak'].map(name =
 });
 const names = {
   sensorDiag: ['Address','Bus speed','I²C errors'],
-  calDiag: ['Gyro bias XYZ (°/s)','Accel scale','Last interruption','Offline','I²C read failure','Sample gaps',
-    'Motion','Invalid gravity','Accel noise','Gyro noise','Sensor data','Timeout'],
-  samplingDiag: ['Valid / attempted','Dropped / deadline misses','Period min / avg / max (ms)','|Jitter| P95 / P99 (µs)'],
+  calDiag: ['Gyro bias XYZ (°/s)','Accel scale','Stationary check','Accepted / rejected','Elapsed (s)',
+    'Saved gyro','Last interruption','Offline','I²C read failure','Sample gaps',
+    'Motion','Invalid gravity','Accel noise','Gyro noise','Sensor data','Timeout','Gyro range','Level reference'],
+  samplingDiag: ['Valid / attempted','Dropped / deadline misses','Period min / avg / max (ms)','|Jitter| P95 / P99 (µs)',
+    'Startup / not ready','I²C failed / skipped'],
   perfDiag: ['Execution / max (µs)','Latency / max (µs)','Free heap / stack (B)'],
   qualityDiag: ['Accepted for statistics','Mean / RMS (°)','SD / P–P (°)','Trend (°/h)']
 };
@@ -174,7 +175,8 @@ const epochs = stageNames.map(() => new Uint32Array(capacity));
 const dlpfHistory = new Uint8Array(capacity), links = new Uint32Array(capacity);
 const visibility = [true,true,true], colors = ['#087a70','#ad571c','#255a9c'];
 let cursor = 0, count = 0, lastSeq = null, lastUs = 0, transportEpoch = 0;
-let logging = true, decimals = 3, pollMs = 125, activeMode = 5, activeDlpf = 4, busy = false;
+let logging = true, decimals = 3, pollMs = 125, activeMode = 6, activeDlpf = 4, busy = false;
+let baselineConfirmation = false;
 let viewSeconds = 60, lastValidAt = null, completedTest = null;
 const format = (value, places = decimals, fallback = '—') => Number.isFinite(value) ? value.toFixed(places) : fallback;
 const joined = (values, places = decimals) => values.map(v => format(v, places)).join(' / ');
@@ -267,10 +269,9 @@ function accuracy(test) {
   for (const id of ['refX','refY','refZ','duration']) $(id).disabled = running;
   text('testStatus',test.status === 'Idle' ? 'Idle' : test.status + ' · ' +
     format(test.elapsed,1) + ' / ' + test.duration + ' s · ' + test.count + ' / ' + test.observed + ' valid');
-  const paper = test.stage === 6 && test.status !== 'Idle';
-  text('metricX',paper ? 'Paper X' : 'Roll'); text('metricY',paper ? 'Paper Y' : 'Pitch');
   text('testReference',test.status === 'Idle' ? '' : test.stageName + ' · DLPF ' + (test.dlpf ? 'on' : 'off') +
-    ' · Ref. ' + joined(test.reference) + '°' + (test.totalInferred ? ' (total derived)' : ''));
+    (test.withReference ? ' · Ref. ' + joined(test.reference) + '°' + (test.totalInferred ? ' (total derived)' : '')
+                        : ' · Stability only'));
   metricRows.forEach((row,m) => row.forEach((cell,axis) => {
     cell.textContent = format(test.metrics[axis][m],decimals,'N/A');
   }));
@@ -284,19 +285,20 @@ function render(s) {
   activeMode = s.mode; activeDlpf = s.dlpf;
   const selected = s.stages[s.mode], values = selected.valid ? selected.value : empty;
   if (!busy) { $('mode').value = String(s.mode); $('dlpf').value = s.dlpf ? 'on' : 'off'; }
-  const x = s.mode === 6 ? 'Paper X' : 'Roll X', y = s.mode === 6 ? 'Paper Y' : 'Pitch Y';
-  text('xLabel',x+' (°)'); text('yLabel',y+' (°)'); text('xLegend',x); text('yLegend',y);
   text('status',s.status);
-  text('state',selected.state === 'Ready' ? 'Measurement ready' : selected.reason);
+  const waitingGyro = selected.reason === 'Waiting for gyro calibration';
+  text('state',selected.state === 'Ready' ? 'Measurement ready' :
+    waitingGyro && !s.calibrating ? 'Select an accelerometer mode or calibrate gyro' : selected.reason);
   $('state').classList.toggle('ready',selected.state === 'Ready');
-  text('calibration','Gyro ' + s.calibration + (s.calibrating ? ' ' + s.progress.join('/') : ''));
+  text('calibration','Gyro ' + s.calibration + (s.calibrating ? ' ' + s.progress.join('/') : '') +
+    (s.calibration === 'Timeout' && s.calibrationIssue !== 'Timeout' ? ' · ' + s.calibrationIssue : ''));
   text('rate',(Number.isFinite(s.actualHz) ? format(s.actualHz,1)+' / ' : '') + s.nominalHz+' Hz');
   if (Number.isFinite(s.validAgeMs)) lastValidAt = performance.now()-s.validAgeMs;
   text('time',freshness());
   ['roll','pitch','tilt'].forEach((id,i) => text(id,format(values[i])));
   text('relative',format(s.relative[2])); text('relX','Δ Roll '+format(s.relative[0]));
   text('relY','Δ Pitch '+format(s.relative[1])); text('temp',format(s.temperature,2));
-  text('base',s.baseline ? 'Baseline set' : 'Baseline unset');
+  text('base',s.baseline ? (s.baselineFallback ? 'Accel-only baseline · ' : 'Baseline · ') + s.baselineSource : 'Baseline unset');
   text('alert',s.alertAxes ? 'Threshold ' + ['X','Y','Z'].filter((_,i) => s.alertAxes & (1<<i)).join(', ') : '');
   rows.forEach(({row,status,values:cells},i) => {
     const stage = s.stages[i];
@@ -306,14 +308,19 @@ function render(s) {
   });
   const d = s.stats, v = d.angles;
   const testing = accuracy(s.accuracy);
+  baselineConfirmation = s.baselineConfirmation;
   $('setBase').disabled = !s.baselineAvailable; $('clearBase').disabled = !s.baseline;
+  $('setBase').title = s.baselineAvailable ? '' : 'Hold still until the reference filter is ready';
   $('calibrate').disabled = s.calibrating || testing; $('cancelCal').disabled = !s.calibrating;
   $('dlpf').disabled = testing || s.calibrating;
   $('startTest').disabled = testing || !s.accuracyAvailable;
   diag('sensorDiag',[d.resources[3] ? '0x'+d.resources[3].toString(16) : '—',format(d.resources[2]/1000,0)+' kHz',format(d.counts[0],0)]);
-  diag('calDiag',[joined(s.bias),s.accelConfirmed ? 'Calibrated' : 'Factory',s.calibrationIssue,...s.calibrationCounts.map(v => format(v,0))]);
+  diag('calDiag',[joined(s.bias),s.accelConfirmed ? 'Calibrated' : 'Factory',s.calibrationStable ? 'Validated' : 'Pending',
+    joined([s.progress[0],s.calibrationRejected],0),format(s.calibrationElapsed,1),
+    s.gyroSaved && !s.gyroConfirmed ? 'Unverified this boot' : '—',s.calibrationIssue,...s.calibrationCounts.map(v => format(v,0))]);
   diag('samplingDiag',[joined(d.counts.slice(3),0),joined([d.counts[1],d.counts[2]],0),
-    joined(d.periodUs.map(v => v === null ? null : v/1000)),joined(d.jitterUs.slice(2),0)]);
+    joined(d.periodUs.map(v => v === null ? null : v/1000)),joined(d.jitterUs.slice(2),0),
+    joined(d.frameCounts.slice(0,2),0),joined(d.frameCounts.slice(2),0)]);
   diag('perfDiag',[joined(d.timingUs.slice(0,2),0),joined(d.timingUs.slice(2),0),joined(d.resources.slice(0,2),0)]);
   diag('qualityDiag',[format(d.n,0),joined([v[0],v[2]]),joined([v[1],v[5]]),format(v[6])]);
   if (logging && s.seq !== lastSeq) point(s);
@@ -359,10 +366,17 @@ $('dlpf').addEventListener('change',e => command('dlpf-'+e.target.value));
 $('accuracyForm').addEventListener('submit',e => {
   e.preventDefault();
   const x = $('refX').value,y = $('refY').value,z = $('refZ').value;
-  if (x === '' || y === '') return;
-  command(['reference-start',x,y,$('duration').value,z === '' ? 'auto' : z].join(' '));
+  if (x === '' && y === '' && z === '') {
+    command('reference-no-angle '+$('duration').value);
+    return;
+  }
+  command(['reference-start',x || 'nan',y || 'nan',$('duration').value,z || 'auto'].join(' '));
 });
-document.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click',() => command(b.dataset.action)));
+document.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click',() => {
+  if (b.dataset.action === 'baseline' && baselineConfirmation) {
+    if (window.confirm('Gyro bias is unverified. Save an accelerometer-only baseline for this orientation?')) command('baseline-accel');
+  } else command(b.dataset.action);
+}));
 document.querySelectorAll('[data-line]').forEach(i => i.addEventListener('change',() => {
   visibility[Number(i.dataset.line)] = i.checked; draw();
 }));

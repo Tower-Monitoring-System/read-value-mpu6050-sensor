@@ -15,9 +15,9 @@ def main():
     root = Path(__file__).resolve().parents[1]
     source = root / "src"
     modules = (
-        "ComplementaryFilter", "KalmanFilter", "MovingAverageFilter", "MedianFilter",
+        "ComplementaryFilter", "KalmanFilter", "MovingAverageFilter",
         "InclinationPipeline", "SensorCalibration", "SignalStatistics",
-        "TemperatureCompensation", "TiltCalculator",
+        "TiltCalculator",
     )
     env = os.environ.copy()
     compiler_dir = str(Path(options.cxx).parent)

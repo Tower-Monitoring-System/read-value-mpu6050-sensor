@@ -1,7 +1,7 @@
 # InclinationPipeline
 
-**update(sample, calibration)** trả về các góc đối chứng đồng thời và trạng thái từng nhánh. Raw, Calibrated và Kalman standalone dùng gia tốc độc lập với bias gyro. Nhánh chuẩn chuyển tốc độ quay thân sang đạo hàm Euler, hợp nhất roll/pitch, tái tạo vector trọng lực, tính spatial tilt, lọc Kalman và lấy Moving Average. **PaperApproximation** giữ góc và ghép gyro X/Y theo công thức (4)–(7), sau đó dùng xấp xỉ (8). Median luôn đối chứng song song. Bù nhiệt cần mô hình hợp lệ và nhiệt độ trong phạm vi đã xác nhận. Tham số Stage tùy chọn của API cũ được giữ để mã tích hợp tiếp tục biên dịch.
+**update(sample, calibration, selected)** trả bảy nhánh trên cùng khung và trạng thái riêng cho mỗi nhánh. **selected** chỉ chọn số đo tương đối để hiển thị. Raw, Calibrated, Kalman Standalone và Moving Average dùng thành phần gia tốc độc lập. Moving Average dùng bộ đệm vòng chạy trên Calibrated. Hybrid Final dùng một bộ đệm vòng riêng sau Complementary + Kalman.
 
-Mẫu lỗi giữ output trống và xóa cửa sổ trung bình. Mất mẫu ngắn bỏ tích phân trong khoảng thiếu. Sau gap lớn hơn 55 ms, pipeline khởi tạo lại từ trọng lực hợp lệ. Nếu |a| lệch quá 0,10 g khỏi 1 g, chỉ có thể xuất gyro prediction ngắn hạn từ state sẵn có. Tư thế ngoài miền upright bị đánh dấu. Phép kiểm tra |a| có thể bỏ sót gia tốc động có độ lớn tổng gần 1 g.
+Hiệu chỉnh offset/scale/bias trong hệ trục cảm biến rồi đổi sang hệ công trình bằng một phép hoán vị trục có dấu, tay phải. Raw bỏ qua offset/scale. Góc Z từ hình học vector trọng lực, riêng các nhánh Kalman lọc Z vô hướng. Roll/pitch tiếp tục là hai góc độc lập. Sau gap ngắn firmware bỏ phần tích phân bị mất. Sau gap dài hoặc tư thế ngoài miền, fusion khởi tạo lại từ trọng lực hợp lệ.
 
-**setBaseline(frame)** chụp output đã sẵn sàng và **clearBaseline()** xóa tham chiếu. **ready** áp dụng cho nhánh mặc định. Dashboard vẫn xem được raw khi các nhánh hợp nhất chưa sẵn sàng.
+**setBaseline(frame, stage, accelFallback)** cần khung ổn định và nguồn sẵn sàng. Lưu góc, vector và nguồn baseline. Dùng tích có hướng và tích vô hướng để tính góc giữa hướng hiện tại và vector đã lưu.

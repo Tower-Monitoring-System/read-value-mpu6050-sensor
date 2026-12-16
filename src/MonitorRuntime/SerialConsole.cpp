@@ -6,10 +6,10 @@ namespace {
 
 void help() {
   Serial.println("H help | DEV/REL log mode | 0 or T <roll> <pitch> reference capture | X cancel capture");
-  Serial.println("G gyro calibration | C cancel | B set baseline | U clear baseline | I reconnect");
-  Serial.println("R reset statistics | D <0|1> DLPF | M <0..8> stage | F <alpha> <Q> <R> <N> <threshold>");
+  Serial.println("G gyro calibration | C cancel | B set baseline | B ACC confirm accel-only baseline");
+  Serial.println("U clear baseline | I reconnect | ACC LEVEL use an independently levelled fixture");
+  Serial.println("R reset statistics | D <0|1> DLPF | M <0..6> stage | F <alpha> <Q> <R> <N> <threshold>");
   Serial.println("ACC <offsetXg> <offsetYg> <offsetZg> <scaleX> <scaleY> <scaleZ>");
-  Serial.println("TEMP <Tref> <Tmin> <Tmax> <Gx> <Gy> <Gz> <Ax> <Ay> <Az> slopes per C");
 }
 
 } // namespace
@@ -77,6 +77,8 @@ void SerialConsole::parse() {
   else if (!strcmp(line_, "G")) c.action = Action::Calibrate;
   else if (!strcmp(line_, "C")) c.action = Action::CancelCalibration;
   else if (!strcmp(line_, "B")) c.action = Action::Baseline;
+  else if (!strcmp(line_, "B ACC")) c.action = Action::BaselineAccel;
+  else if (!strcmp(line_, "ACC LEVEL")) c.action = Action::CalibrateLevel;
   else if (!strcmp(line_, "U")) c.action = Action::ClearBaseline;
   else if (!strcmp(line_, "R")) c.action = Action::ResetStats;
   else if (sscanf(line_, "D %d %c", &setting, &extra) == 1 && (setting == 0 || setting == 1)) {
@@ -98,12 +100,6 @@ void SerialConsole::parse() {
                     &c.accel.offsetG.z, &c.accel.scale.x, &c.accel.scale.y, &c.accel.scale.z,
                     &extra) == 6 && c.accel.valid()) {
     c.action = Action::SaveAccel;
-  } else if (sscanf(line_, "TEMP %f %f %f %f %f %f %f %f %f %c", &c.temperature.referenceC,
-                    &c.temperature.minimumC, &c.temperature.maximumC, &c.temperature.gyroDpsPerC.x,
-                    &c.temperature.gyroDpsPerC.y, &c.temperature.gyroDpsPerC.z,
-                    &c.temperature.accelerationGPerC.x, &c.temperature.accelerationGPerC.y,
-                    &c.temperature.accelerationGPerC.z, &extra) == 9) {
-    c.action = Action::TemperatureModel;
   } else {
     Serial.println("Invalid command. Send H for commands.");
     return;
@@ -114,19 +110,20 @@ void SerialConsole::parse() {
 }
 
 void SerialConsole::reportReference() {
-  Serial.printf("Reference capture: %s, angles in degrees\n", kStageNames[data_.reference.stage]);
+  Serial.println("Reference capture, common timestamps, angles in degrees");
   constexpr const char* labels[] = {"X", "Y", "Z"};
-  for (unsigned i = 0; i < 3; ++i) {
-    const StatsView& s = data_.referenceAxes[i];
-    if (!s.count) continue;
-    Serial.printf("%s N=%lu mean=%.*f SD=%.*f P-P=%.*f trend=%.*f/h MAE=%.*f RMSE=%.*f\n",
-                  labels[i],
-                  static_cast<unsigned long>(s.count), config::kDisplayDecimals, s.mean,
-                  config::kDisplayDecimals, s.sd, config::kDisplayDecimals, s.peakToPeak,
-                  config::kDisplayDecimals, s.drift, config::kDisplayDecimals, s.mae,
-                  config::kDisplayDecimals, s.rmse);
+  for (unsigned stage = 0; stage < imu::StageCount; ++stage) {
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& s = data_.referenceAxes[stage][i];
+      if (!s.count) continue;
+      Serial.printf("%s %s N=%lu SD=%.5f P-P=%.5f trend=%.5f/h", kStageNames[stage], labels[i],
+                    static_cast<unsigned long>(s.count), s.sd, s.peakToPeak, s.drift);
+      if (isfinite(s.mae)) Serial.printf(" MAE=%.5f RMSE=%.5f max=%.5f bias=%.5f\n",
+                                       s.mae, s.rmse, s.maxError, s.meanError);
+      else Serial.println(" MAE=N/A RMSE=N/A max=N/A bias=N/A");
+    }
   }
-  if (!data_.referenceAxes[2].count) Serial.println("No ready reference samples");
+  if (!data_.referenceAxes[data_.reference.stage][2].count) Serial.println("No common ready samples");
 }
 
 void SerialConsole::poll() {

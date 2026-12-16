@@ -6,6 +6,30 @@ namespace {
 constexpr float kDegreesPerRadian = 57.29577951308232f;
 }
 
+bool Mounting::valid() const {
+  const int a = x < 0 ? -x : x, b = y < 0 ? -y : y, c = z < 0 ? -z : z;
+  if (a < 1 || a > 3 || b < 1 || b > 3 || c < 1 || c > 3 || a == b || a == c || b == c)
+    return false;
+  return (a - b) * (b - c) * (c - a) * x * y * z > 0;
+}
+
+Vec3 Mounting::apply(Vec3 sensor) const {
+  const float values[] = {sensor.x, sensor.y, sensor.z};
+  const auto axis = [&values](int index) {
+    if (!index || index > 3 || index < -3) return float(NAN);
+    return index > 0 ? values[index - 1] : -values[-index - 1];
+  };
+  return {axis(x), axis(y), axis(z)};
+}
+
+Vec3 Mounting::verticalInSensorFrame() const {
+  if (!valid()) return {NAN, NAN, NAN};
+  float values[3]{};
+  if (z > 0) values[z - 1] = 1;
+  else values[-z - 1] = -1;
+  return {values[0], values[1], values[2]};
+}
+
 Angles fromGravity(Vec3 g) {
   const float length = magnitude(g);
   if (!finite(g) || !isfinite(length) || length < 1e-6f) return {};

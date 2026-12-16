@@ -37,13 +37,22 @@ void release(unsigned n) {
     if (runtime.snapshot(before)) ++polls;
   runtime.snapshot(before);
   if (n == 17) baselineEarly = submit(Action::Baseline);
-  if (n == 18) assert(outcome(baselineEarly) == CommandReason::BaselineUnavailable);
+  if (n == 18) assert(outcome(baselineEarly) == CommandReason::BaselineMoving);
+  if (n == 30) baselineEarly = submit(Action::Baseline);
+  if (n == 31) {
+    assert(outcome(baselineEarly) == CommandReason::BaselineConfirmation);
+    baselineEarly = submit(Action::BaselineAccel);
+  }
+  if (n == 32) {
+    assert(outcome(baselineEarly) == CommandReason::Applied);
+    assert(before.angles.baselineFallback && before.angles.baselineSource == imu::Calibrated);
+  }
   if (n % 217 == 0) Wire.registers[0x3a] = 0;
   if (n % 217 == 1) Wire.registers[0x3a] = 1;
   if (n > 30 && n < 2100 && n % 13 == 0) submit(Action::Select, n % imu::StageCount);
   if (n == 2100) {
     assert(before.gyroConfirmed && before.angles.ready);
-    assert(before.angles.states[imu::MedianHybrid] == imu::StageState::Ready);
+    assert(before.angles.states[imu::MovingAverage] == imu::StageState::Ready);
     assert(before.missed == 0 && before.actualHz > 48);
     baselineLate = submit(Action::Baseline);
   }
@@ -68,9 +77,10 @@ void release(unsigned n) {
   if (n == 2380) stopTest = submit(Action::CancelReference);
   if (n == 2381) {
     assert(outcome(stopTest) == CommandReason::Applied);
-    assert(before.reference.state == ReferenceState::Stopped && before.referenceAxes[2].count > 0);
+    assert(before.reference.state == ReferenceState::Stopped && before.referenceAxes[imu::Final][2].count > 0);
     assert(before.stage == imu::Raw && before.reference.stage == imu::Final && before.reference.dlpf == 4);
-    assert(before.referenceAxes[2].rmse == 0);
+    assert(before.referenceAxes[imu::Final][2].rmse == 0);
+    for (const auto& stage : before.referenceAxes) assert(stage[2].count == before.referenceAxes[imu::Final][2].count);
   }
   if (n == 2390) Wire.available = false;
   if (n == 2395) {
@@ -81,6 +91,11 @@ void release(unsigned n) {
   if (n == 2465) {
     assert(before.gyroConfirmed && before.connected && before.angles.ready);
     assert(before.i2cErrors >= 3 && before.missed == 0 && polls > 1000);
+    mock::clockMs += 45;
+  }
+  if (n == 2466) {
+    assert(before.skippedSlots == 2 && before.missed >= 2);
+    assert(before.startupFrames > 0 && before.notReadyFrames > 0 && before.i2cFailedFrames == 3);
     throw mock::EndSimulation{};
   }
 }

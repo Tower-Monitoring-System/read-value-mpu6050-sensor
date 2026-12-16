@@ -32,16 +32,20 @@ async function main() {
   const element = id => elements.get(id);
   element('mode').options = Array.from(source.matchAll(/<option value="[0-8]"[^>]*>([^<]+)/g),
     ([,textContent]) => ({textContent}));
+  assert.equal(element('mode').options.length,7);
+  assert.match(source,/<option value="6" selected>Hybrid final/);
   const canvas = element('chart');
   canvas.clientWidth = 360;
   canvas.clientHeight = 220;
   let lines = 0;
   canvas.getContext = () => new Proxy({}, {get: (_, name) => () => { if (name === 'lineTo') ++lines; }});
   const requests = [], downloads = [];
-  let rejectNext = false;
+  let rejectNext = false, allowFallback = false;
+  element('setBase').dataset = {action:'baseline'};
   const context = vm.createContext({
-    document:{getElementById:element,createElement:() => new Element(),querySelectorAll:() => []},
-    window:{devicePixelRatio:1,addEventListener:() => {}},
+    document:{getElementById:element,createElement:() => new Element(),
+      querySelectorAll:selector => selector === '[data-action]' ? [element('setBase')] : []},
+    window:{devicePixelRatio:1,addEventListener:() => {},confirm:() => allowFallback},
     performance:{now:() => 1000},
     setTimeout:() => 0,
     clearTimeout:() => {},
@@ -62,15 +66,16 @@ async function main() {
   await new Promise(resolve => setImmediate(resolve));
   context.frame = {
     status:'Connected',seq:10,timeUs:1000000,nominalHz:50,actualHz:49.5,validAgeMs:20,
-    displayDecimals:3,pollMs:125,mode:5,dlpf:4,baseline:true,baselineAvailable:true,accuracyAvailable:true,
+    displayDecimals:3,pollMs:125,mode:6,dlpf:4,baseline:true,baselineAvailable:true,baselineSource:'Hybrid final',
+    accuracyAvailable:true,progress:[2000,2000],
     alertAxes:5,temperature:27.4,relative:[0.31,0,0.31],
-    stages:Array.from({length:9},() => ({valid:true,state:'Ready',reason:'Ready',value:[1.23,0,1.235],count:10,continuity:0})),
+    stages:Array.from({length:7},() => ({valid:true,state:'Ready',reason:'Ready',value:[1.23,0,1.235],count:10,continuity:0})),
     calibration:'Complete',calibrating:false,accelConfirmed:true,bias:[0.1,-0.1,0.1],
-    calibrationIssue:'None',calibrationCounts:Array(9).fill(0),
+    calibrationIssue:'None',calibrationCounts:Array(11).fill(0),
     accuracy:{status:'Idle',stage:5,reference:[null,null,null],metrics:Array.from({length:3},() => Array(4).fill(null))},
     stats:{n:10, angles:[1.23,.01,1.23,1.21,1.25,.04,.01], periodUs:[20000,20000,20000],
       jitterUs:[0,0,99,99],timingUs:[200,400,230,430],counts:[0,0,0,90,90],
-      resources:[50000,4000,400000,0x68]}
+      resources:[50000,4000,400000,0x68],frameCounts:[0,0,0,0]}
   };
   run('render(frame)');
   assert.equal(element('roll').textContent,'1.230');
@@ -86,15 +91,15 @@ async function main() {
   run('frame.seq++; frame.timeUs += 125000; render(frame)');
   assert.equal(lines,8); // Five grid lines and three connected series.
   lines = 0;
-  run('frame.seq++; frame.timeUs += 125000; frame.stages[5].continuity++; render(frame)');
+  run('frame.seq++; frame.timeUs += 125000; frame.stages[6].continuity++; render(frame)');
   assert.equal(lines,8); // The next visible point starts a separate segment.
-  run("frame.seq++; frame.timeUs += 125000; Object.assign(frame.stages[5],{valid:false,state:'Waiting',reason:'Waiting for gyro calibration',value:[0,0,0]}); render(frame)");
+  run("frame.seq++; frame.timeUs += 125000; Object.assign(frame.stages[6],{valid:false,state:'Waiting',reason:'Waiting for gyro calibration',value:[0,0,0]}); render(frame)");
   assert.equal(element('roll').textContent,'—');
   assert.equal(element('plotState').textContent,'Waiting for gyro calibration');
   const retained = run('count');
-  run('frame.mode = 6; render(frame)');
+  run('frame.mode = 5; render(frame)');
   assert.equal(run('count'),retained);
-  assert.equal(element('xLabel').textContent,'Paper X (°)');
+  assert.match(element('base').textContent,/Hybrid final/);
   assert.equal(element('roll').textContent,'1.230');
   element('logging').handlers.click();
   run('frame.seq++; render(frame)');
@@ -115,8 +120,17 @@ async function main() {
   rejectNext = true;
   await run("command('baseline')");
   assert.equal(element('event').textContent,'Wait for a fresh moving-average measurement');
+  run('frame.baselineConfirmation = true; render(frame)');
+  const beforeConfirm = requests.length;
+  element('setBase').handlers.click();
+  assert.equal(requests.length,beforeConfirm);
+  allowFallback = true;
+  rejectNext = false;
+  element('setBase').handlers.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.at(-2).options.body,'baseline-accel');
 
-  run("frame.accuracy = {status:'Recording',stage:5,stageName:'Moving average',elapsed:2,duration:30,count:15,observed:16,dlpf:4,reference:[1,2,2.24],totalInferred:true,metrics:[[1.5,1.581,null,3],[3,3.162,null,6],[1,1.118,null,1]]}; render(frame)");
+  run("frame.accuracy = {status:'Recording',stage:5,stageName:'Moving average',elapsed:2,duration:30,count:15,observed:16,dlpf:4,reference:[1,2,2.24],totalInferred:true,withReference:true,metrics:[[1.5,1.581,null,3],[3,3.162,null,6],[1,1.118,null,1]]}; render(frame)");
   assert.match(element('testStatus').textContent,/15 \/ 16 valid/);
   assert.match(element('testReference').textContent,/total derived/);
   assert.equal(element('metrics').cells[0].cells[1].textContent,'1.500');

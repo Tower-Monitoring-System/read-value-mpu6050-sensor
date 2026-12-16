@@ -17,12 +17,14 @@ class SignalStatistics {
   double rms() const;
   double mae() const;
   double rmse() const;
+  double meanError() const { return referenceCount_ ? meanError_ : NAN; }
+  double maxAbsoluteError() const { return referenceCount_ ? maxError_ : NAN; }
   double driftPerHour() const;
 
  private:
   uint64_t count_ = 0, referenceCount_ = 0, timeCount_ = 0;
   double mean_ = 0, m2_ = 0, min_ = 0, max_ = 0;
-  double absError_ = 0, squaredError_ = 0;
+  double absError_ = 0, squaredError_ = 0, meanError_ = 0, maxError_ = 0;
   double meanTime_ = 0, meanTimedValue_ = 0, m2Time_ = 0, timeCovariance_ = 0;
 };
 

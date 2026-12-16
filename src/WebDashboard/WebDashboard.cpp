@@ -89,7 +89,13 @@ void WebDashboard::snapshot() {
   j.add(",\"displayDecimals\":%u,\"pollMs\":%u,\"mode\":%u,\"dlpf\":%u",
         config::kDisplayDecimals, config::kPollIntervalMs, unsigned(s.stage), unsigned(s.dlpf));
   j.add(",\"baseline\":"); j.flag(s.angles.baselineSet);
-  j.add(",\"baselineAvailable\":"); j.flag(valid && s.angles.ready);
+  const auto baselineStage = !s.gyroConfirmed && !imu::accelerometerOnly(s.stage) ? imu::Calibrated : s.stage;
+  const bool baselineReady = valid && s.angles.stable &&
+                             s.angles.states[baselineStage] == imu::StageState::Ready;
+  j.add(",\"baselineAvailable\":"); j.flag(baselineReady);
+  j.add(",\"baselineConfirmation\":"); j.flag(baselineReady && !s.gyroConfirmed);
+  j.add(",\"baselineSource\":\"%s\",\"baselineFallback\":", kStageNames[s.angles.baselineSource]);
+  j.flag(s.angles.baselineFallback);
   j.add(",\"alertAxes\":%u,\"temperature\":", valid ? unsigned(s.angles.alertAxes) : 0u);
   j.number(valid ? s.sample.temperatureC : NAN);
   j.add(",\"relative\":"); j.angles(valid ? s.angles.relative : imu::Angles{});
@@ -100,8 +106,7 @@ void WebDashboard::snapshot() {
     using State = imu::StageState;
     const auto readiness = s.angles.states[i];
     const char* reason = valid ? stageStatus(readiness) : status;
-    const bool waiting = readiness == State::WaitingForGyro || readiness == State::WarmingUp ||
-                         readiness == State::ModelUnavailable;
+    const bool waiting = readiness == State::WaitingForGyro || readiness == State::WarmingUp;
     const char* state = hasData ? (readiness == State::Ready ? "Ready" : "Limited")
                         : valid && waiting ? "Waiting" : "Invalid";
     j.add("{\"id\":%u,\"name\":\"%s\",\"state\":\"%s\",\"reason\":\"%s\",\"valid\":",
@@ -114,12 +119,18 @@ void WebDashboard::snapshot() {
     j.add(",\"count\":%lu,\"continuity\":%lu}", static_cast<unsigned long>(s.stageSamples[i]),
           static_cast<unsigned long>(s.continuity[i]));
   }
-  const bool calibrating = s.calibrationState == imu::CalibrationState::Checking ||
-                           s.calibrationState == imu::CalibrationState::Collecting;
+  const bool calibrating = s.calibrating;
   j.add("],\"calibration\":\"%s\",\"progress\":[%lu,%u],\"calibrating\":",
         calibrationStatus(s.calibrationState), static_cast<unsigned long>(s.calibrationSamples),
         config::kCalibrationSamples);
   j.flag(calibrating);
+  j.add(",\"calibrationRejected\":%lu,\"calibrationElapsed\":%.1f,\"calibrationStable\":",
+        static_cast<unsigned long>(s.calibrationIssues.rejected), s.calibrationIssues.elapsedUs * 1e-6);
+  j.flag(s.calibrationStable);
+  j.add(",\"gyroSaved\":"); j.flag(s.gyroSaved);
+  j.add(",\"gyroConfirmed\":"); j.flag(s.gyroConfirmed);
+  j.add(",\"calibrationReferenceC\":"); j.number(config::kCalibrationReferenceC);
+  j.add(",\"biasTemperatureC\":"); j.number(s.biasTemperatureC);
   j.add(",\"accuracyAvailable\":");
   j.flag(valid && s.connected && !calibrating && !s.angles.dynamic && !s.angles.unsuitablePose &&
          s.angles.states[s.stage] == imu::StageState::Ready);
@@ -141,18 +152,21 @@ void WebDashboard::snapshot() {
   j.add(",\"jitterUs\":"); j.numbers(s.jitterUs, s.jitterSdUs, s.jitterP95, s.jitterP99);
   j.add(",\"timingUs\":"); j.numbers(s.executionUs, s.maxExecutionUs, s.latencyUs, s.maxLatencyUs);
   j.add(",\"counts\":"); j.numbers(s.i2cErrors, s.dropped, s.missed, s.accepted, s.attempts);
+  j.add(",\"frameCounts\":"); j.numbers(s.startupFrames, s.notReadyFrames, s.i2cFailedFrames, s.skippedSlots);
   j.add(",\"resources\":"); j.numbers(ESP.getFreeHeap(), s.stackFree, s.busHz, s.address);
   const auto& r = s.reference;
+  const auto& selectedMetrics = s.referenceAxes[r.stage];
   j.add("},\"accuracy\":{\"status\":\"%s\",\"stage\":%u,\"stageName\":\"%s\",\"dlpf\":%u,"
         "\"calibration\":\"%s\",\"duration\":%u,\"observed\":%lu,\"count\":%lu,\"reference\":",
         referenceStatus(r.state), unsigned(r.stage), kStageNames[r.stage], unsigned(r.dlpf),
         calibrationStatus(r.calibration), r.settings.seconds, static_cast<unsigned long>(r.observed),
-        static_cast<unsigned long>(s.referenceAxes[0].count));
+        static_cast<unsigned long>(selectedMetrics[0].count));
   j.angles(r.settings.angles);
   j.add(",\"totalInferred\":"); j.flag(r.settings.totalInferred);
+  j.add(",\"withReference\":"); j.flag(r.settings.withReference);
   j.add(",\"accelConfirmed\":"); j.flag(r.accelConfirmed);
   j.add(",\"gyroConfirmed\":"); j.flag(r.gyroConfirmed);
-  j.add(",\"measurementValid\":"); j.flag(s.referenceAxes[0].count > 0);
+  j.add(",\"measurementValid\":"); j.flag(selectedMetrics[0].count > 0);
   j.add(",\"startUs\":%lld,\"recordFromUs\":%lld,\"endUs\":%lld,\"elapsed\":",
         static_cast<long long>(r.startUs), static_cast<long long>(r.recordFromUs),
         static_cast<long long>(r.endUs));
@@ -161,10 +175,32 @@ void WebDashboard::snapshot() {
   j.add(",\"metrics\":[");
   for (uint8_t i = 0; i < 3; ++i) {
     if (i) j.add(",");
-    const StatsView& a = s.referenceAxes[i];
+    const StatsView& a = selectedMetrics[i];
     j.numbers(a.mae, a.rmse, a.sd, a.peakToPeak);
   }
-  j.add("]}}");
+  j.add("]");
+  if (r.state == ReferenceState::Complete || r.state == ReferenceState::Stopped) {
+    j.add(",\"filters\":[");
+    for (unsigned stage = 0; stage < imu::StageCount; ++stage) {
+      if (stage) j.add(",");
+      j.add("{\"id\":%u,\"name\":\"%s\",\"axes\":[", stage, kStageNames[stage]);
+      for (unsigned axis = 0; axis < 3; ++axis) {
+        if (axis) j.add(",");
+        const auto& a = s.referenceAxes[stage][axis];
+        j.add("{\"n\":%lu,\"mae\":", static_cast<unsigned long>(a.count)); j.number(a.mae);
+        j.add(",\"rmse\":"); j.number(a.rmse);
+        j.add(",\"maxError\":"); j.number(a.maxError);
+        j.add(",\"bias\":"); j.number(a.meanError);
+        j.add(",\"sd\":"); j.number(a.sd);
+        j.add(",\"peakToPeak\":"); j.number(a.peakToPeak);
+        j.add(",\"driftPerHour\":"); j.number(a.drift);
+        j.add("}");
+      }
+      j.add("]}");
+    }
+    j.add("]");
+  }
+  j.add("}}");
   if (j.ok()) server_.send(200, "application/json", payload_);
   else server_.send(500, "application/json", "{\"status\":\"Snapshot too large\"}");
 }
@@ -177,12 +213,17 @@ void WebDashboard::control() {
   const String action = server_.arg("plain");
   Command command{};
   if (action == "baseline") command.action = Action::Baseline;
+  else if (action == "baseline-accel") command.action = Action::BaselineAccel;
   else if (action == "clear") command.action = Action::ClearBaseline;
   else if (action == "calibrate") command.action = Action::Calibrate;
   else if (action == "cancel") command.action = Action::CancelCalibration;
   else if (action == "reference-stop") command.action = Action::CancelReference;
   else if (action == "reference-reset") command.action = Action::ResetReference;
-  else if (action.startsWith("reference-start ")) {
+  else if (action == "reference-no-angle 30" || action == "reference-no-angle 60") {
+    command.action = Action::StartReference;
+    command.reference.withReference = false;
+    command.reference.seconds = action.endsWith("30") ? 30 : 60;
+  } else if (action.startsWith("reference-start ")) {
     command.action = Action::StartReference;
     char total[32], extra;
     auto& ref = command.reference;
@@ -197,7 +238,7 @@ void WebDashboard::control() {
     }
     if (!valid || !validateReference(ref)) {
       server_.send(400, "application/json", "{\"id\":null,\"status\":\"rejected\","
-                   "\"reason\":\"Enter roll and pitch within ±75°, and a consistent total tilt\"}");
+                   "\"reason\":\"Use roll/pitch within ±75° and total within 0–180°; supplied angles must agree\"}");
       return;
     }
   } else if (action == "dlpf-off" || action == "dlpf-on") {

@@ -8,7 +8,7 @@
 namespace monitor {
 const char* const kStageNames[imu::StageCount] = {
   "Raw accelerometer", "Calibrated", "Complementary", "Kalman standalone",
-  "Complementary + Kalman", "Moving average", "Paper small-angle", "Median hybrid", "Temperature hybrid"
+  "Complementary + Kalman", "Moving average", "Hybrid final"
 };
 
 bool MonitorRuntime::begin() {
@@ -102,6 +102,7 @@ void MonitorRuntime::clearStatistics() {
   i2cErrorsAtReset_ = driver_.errors();
   live_.i2cErrors = 0;
   live_.dropped = live_.missed = live_.attempts = live_.accepted = 0;
+  live_.startupFrames = live_.notReadyFrames = live_.i2cFailedFrames = live_.skippedSlots = 0;
   live_.maxExecutionUs = live_.maxLatencyUs = 0;
   live_.periodMinUs = live_.periodMeanUs = live_.periodMaxUs = live_.jitterSdUs = NAN;
   live_.jitterP95 = live_.jitterP99 = 0;
@@ -115,17 +116,30 @@ CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
   const bool testing = capture_.active();
   switch (c.action) {
     case Action::Baseline:
+    case Action::BaselineAccel: {
       if (!driver_.connected()) return Reason::SensorUnavailable;
       if (nowUs - live_.sample.timeUs > 3 * config::kSampleIntervalUs / 2 ||
-          !pipeline_.setBaseline(live_.angles)) return Reason::BaselineUnavailable;
+          !imu::hasAcceleration(live_.sample.status)) return Reason::BaselineUnavailable;
+      if (!live_.angles.stable) return Reason::BaselineMoving;
+      if (!live_.gyroConfirmed && c.action != Action::BaselineAccel) return Reason::BaselineConfirmation;
+      const bool fallback = c.action == Action::BaselineAccel;
+      const imu::Stage source = fallback && !imu::accelerometerOnly(live_.stage) ? imu::Calibrated : live_.stage;
+      if (!pipeline_.setBaseline(live_.angles, source, fallback)) return Reason::BaselineUnavailable;
       return Reason::Applied;
+    }
     case Action::ClearBaseline:
       pipeline_.clearBaseline();
       return Reason::Applied;
     case Action::Calibrate:
+    case Action::CalibrateLevel:
       if (testing) return Reason::ReferenceActive;
       if (calibration_.active()) return Reason::CalibrationActive;
-      calibration_.start(nowUs);
+      if (c.action == Action::CalibrateLevel) {
+        const imu::tilt::Mounting mounting{config::kMountingX, config::kMountingY, config::kMountingZ};
+        if (!calibration_.startLevel(nowUs, mounting.verticalInSensorFrame())) return Reason::InvalidSetting;
+      } else {
+        calibration_.start(nowUs);
+      }
       return Reason::Applied;
     case Action::CancelCalibration:
       if (!calibration_.active()) return Reason::CalibrationInactive;
@@ -150,15 +164,17 @@ CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
       if (calibration_.active()) calibration_.interrupt();
       pipeline_.reset();
       return Reason::Applied;
-    case Action::SaveAccel:
+    case Action::SaveAccel: {
       if (testing) return Reason::ReferenceActive;
       if (calibration_.active()) return Reason::CalibrationActive;
       if (!calibration_.setAccelerometer(c.accel)) return Reason::InvalidSetting;
       pipeline_.clearBaseline();
       pipeline_.reset();
       clearStageStatistics();
-      xQueueOverwrite(storageQueue_, &calibration_.data());
+      const auto stored = calibration_.forStorage();
+      xQueueOverwrite(storageQueue_, &stored);
       return Reason::Applied;
+    }
     case Action::ResetStats:
       clearStatistics();
       return Reason::Applied;
@@ -181,13 +197,6 @@ CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
       return capture_.stop(nowUs) ? Reason::Applied : Reason::ReferenceInactive;
     case Action::ResetReference:
       return capture_.reset() ? Reason::Applied : Reason::ReferenceActive;
-    case Action::TemperatureModel:
-      if (testing) return Reason::ReferenceActive;
-      if (!pipeline_.configureTemperature(c.temperature)) return Reason::InvalidSetting;
-      stats_[imu::TemperatureHybrid] = {};
-      live_.stageSamples[imu::TemperatureHybrid] = 0;
-      live_.stage = imu::TemperatureHybrid;
-      return Reason::Applied;
     case Action::FilterParameters:
       if (testing) return Reason::ReferenceActive;
       if (calibration_.active()) return Reason::CalibrationActive;
@@ -203,6 +212,7 @@ void MonitorRuntime::sample(int64_t nowUs, uint32_t skipped) {
   live_.attempts++;
   live_.dropped += skipped;
   live_.missed += skipped;
+  live_.skippedSlots += skipped;
   if (previousUs_) {
     const int64_t interval = nowUs - previousUs_;
     live_.jitterUs = int32_t(interval - config::kSampleIntervalUs);
@@ -213,6 +223,12 @@ void MonitorRuntime::sample(int64_t nowUs, uint32_t skipped) {
   previousUs_ = nowUs;
 
   live_.sample = driver_.read(nowUs, sequence_);
+  switch (live_.sample.status) {
+    case imu::SampleStatus::Starting: ++live_.startupFrames; break;
+    case imu::SampleStatus::NotReady: ++live_.notReadyFrames; break;
+    case imu::SampleStatus::I2cError: ++live_.i2cFailedFrames; break;
+    default: break;
+  }
   if (imu::hasAcceleration(live_.sample.status)) {
     ++live_.accepted;
     live_.lastValidUs = nowUs;
@@ -235,20 +251,32 @@ void MonitorRuntime::sample(int64_t nowUs, uint32_t skipped) {
 
   const bool calibrated = calibration_.update(live_.sample, skipped);
   if (calibrated) {
-    xQueueOverwrite(storageQueue_, &calibration_.data());
-    pipeline_.reset();
+    const auto stored = calibration_.forStorage();
+    xQueueOverwrite(storageQueue_, &stored);
+    if (calibration_.levelling()) {
+      pipeline_.clearBaseline();
+      pipeline_.reset();
+      clearStageStatistics();
+    } else {
+      pipeline_.resetFusion();
+    }
   }
   live_.calibrationState = calibration_.state();
   live_.calibrationSamples = calibration_.collected();
   live_.calibrationIssues = calibration_.diagnostics();
   live_.bias = calibration_.data().gyroBiasDps;
+  live_.biasTemperatureC = calibration_.data().gyroBiasTemperatureC;
   live_.gyroConfirmed = calibration_.data().gyroConfirmed;
+  live_.gyroSaved = calibration_.storedGyroAvailable();
+  live_.calibrating = calibration_.active();
+  live_.calibrationStable = calibration_.stabilityValidated();
   live_.accelConfirmed = calibration_.data().accelConfirmed;
   const auto previous = live_.angles;
-  live_.angles = pipeline_.update(live_.sample, calibration_.data());
+  live_.angles = pipeline_.update(live_.sample, calibration_.data(), live_.stage);
   for (uint8_t i = 0; i < imu::StageCount; ++i) {
     const bool hasData = imu::stageHasData(live_.angles.states[i]);
-    if (live_.angles.gap || calibrated || (imu::stageHasData(previous.states[i]) && !hasData))
+    const bool recalibrated = calibrated && (calibration_.levelling() || !imu::accelerometerOnly(static_cast<imu::Stage>(i)));
+    if (live_.angles.gap || recalibrated || (imu::stageHasData(previous.states[i]) && !hasData))
       ++live_.continuity[i];
     if (hasData) ++live_.stageSamples[i];
   }
@@ -276,7 +304,9 @@ void MonitorRuntime::prepareReport() {
   live_.jitterP99 = jitterHistogram_.percentile(99);
   live_.stackFree = uxTaskGetStackHighWaterMark(nullptr);
   for (uint8_t i = 0; i < imu::StageCount; ++i) live_.stats[i] = statisticsView(stats_[i]);
-  for (uint8_t i = 0; i < 3; ++i) live_.referenceAxes[i] = capture_.axis(i);
+  for (uint8_t stage = 0; stage < imu::StageCount; ++stage)
+    for (uint8_t axis = 0; axis < 3; ++axis)
+      live_.referenceAxes[stage][axis] = capture_.axis(static_cast<imu::Stage>(stage), axis);
 }
 
 const char* sampleStatus(imu::SampleStatus status) {
@@ -295,8 +325,11 @@ const char* sampleStatus(imu::SampleStatus status) {
 const char* calibrationStatus(imu::CalibrationState state) {
   switch (state) {
     case imu::CalibrationState::Idle: return "Idle";
+    case imu::CalibrationState::WaitingSensor: return "Waiting for sensor";
     case imu::CalibrationState::Checking: return "Checking stability";
-    case imu::CalibrationState::Collecting: return "Collecting";
+    case imu::CalibrationState::Collecting: return "Calibrating";
+    case imu::CalibrationState::MotionDetected: return "Motion detected";
+    case imu::CalibrationState::SampleRejected: return "Sample rejected";
     case imu::CalibrationState::Complete: return "Complete";
     case imu::CalibrationState::Timeout: return "Timeout";
     case imu::CalibrationState::Cancelled: return "Cancelled";
@@ -318,7 +351,7 @@ const char* referenceStatus(ReferenceState state) {
 const char* calibrationIssue(imu::CalibrationIssue issue) {
   static constexpr const char* labels[] = {"None", "Sensor offline", "I2C read failure", "Sample gap",
     "Motion detected", "Invalid gravity norm", "Accelerometer noise exceeded", "Gyroscope noise exceeded",
-    "Invalid sensor data", "Timeout"};
+    "Invalid sensor data", "Timeout", "Gyro rate outside bias range", "Level reference out of range"};
   const unsigned index = static_cast<unsigned>(issue);
   return index < sizeof(labels) / sizeof(labels[0]) ? labels[index] : "Unknown";
 }
@@ -326,15 +359,15 @@ const char* calibrationIssue(imu::CalibrationIssue issue) {
 const char* stageStatus(imu::StageState state) {
   static constexpr const char* labels[] = {"Sensor data unavailable", "Invalid accelerometer data",
     "Waiting for gyro calibration", "Invalid gyroscope data", "Dynamic acceleration", "Mounting out of range",
-    "Sample gap", "Filter warming up", "Temperature model unavailable", "Temperature outside model range",
-    "Ready", "Gyro prediction", "Axis undefined"};
+    "Sample gap", "Filter warming up", "Ready", "Gyro prediction", "Axis undefined"};
   return labels[static_cast<unsigned>(state)];
 }
 
 const char* commandReason(CommandReason reason) {
   static constexpr const char* labels[] = {"Applied", "Stop the accuracy test first",
     "Gyro calibration is active", "Gyro calibration is not active", "Connect the MPU6050 first",
-    "Wait for a fresh moving-average measurement", "Wait for a ready measurement from the selected filter",
+    "Wait for a fresh measurement from the selected filter", "Hold the sensor still before setting baseline",
+    "Confirm the accelerometer-only baseline first", "Wait for a ready measurement from the selected filter",
     "Invalid setting", "Reference values are invalid or inconsistent", "Accuracy test is not active"};
   return labels[static_cast<unsigned>(reason)];
 }

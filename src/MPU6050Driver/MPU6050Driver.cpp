@@ -96,6 +96,7 @@ void MPU6050Driver::reconfigure(uint8_t dlpf) {
   dlpf_ = dlpf;
   state_ = State::Probe;
   connected_ = false;
+  consecutiveFailures_ = 0;
   nextActionUs_ = 0;
 }
 

@@ -1,7 +1,5 @@
 # MonitorRuntime
 
-ESP32 chạy một task lấy mẫu tĩnh ưu tiên 3 trên core 1 với lịch FreeRTOS 20 ms. Timestamp dùng **esp_timer_get_time()**. Task theo dõi jitter theo chênh lệch chu kỳ đến lần lấy mẫu trước, execution time từ lúc bắt đầu task tới hoàn tất tính toán và latency từ lịch phát đến kết quả sẵn sàng. Snapshot được công bố ngay sau thời điểm đo latency. Deadline misses gồm slot bỏ qua và kết quả hoàn tất trễ, còn dropped gồm slot bỏ qua và frame invalid. Bộ đếm và thống kê có thể đặt lại bằng Serial.
+Task cảm biến duy trì chu kỳ 20 ms bằng **vTaskDelayUntil** và lấy thời gian monotonic bằng **esp_timer_get_time**. Snapshot và lệnh dùng queue tĩnh. I²C có timeout 4 ms theo giao dịch. Web, Serial và ghi NVS chạy ngoài task cảm biến. Bộ đếm tách khung khởi tạo, sensor chưa có dữ liệu mới, lỗi giao dịch và slot bị bỏ qua. Deadline và jitter vẫn cần đo trên ESP32.
 
-HTTP và Serial gửi **Command** qua queue. Mỗi chu kỳ xử lý tối đa một lệnh. Snapshot và yêu cầu NVS dùng queue một phần tử, chứa phiên bản mới nhất. Task Arduino xử lý phần mạng và NVS. Flash ghi lúc lưu hiệu chuẩn có thể tạm dừng thực thi ở mức hệ thống. Kiểm tra các lần này khi đo timing thực tế.
-
-**SerialConsole** và Web dùng cùng **ReferenceCapture**. Một phiên lưu stage và DLPF lúc bắt đầu, rồi chỉ đưa vào thống kê các frame có cả ba trục đã sẵn sàng và không báo nhiễu động. Kết quả giữ đến phiên mới hoặc reset. Lịch lấy mẫu tiếp tục khi dashboard đổi stage hiển thị.
+**ReferenceCapture** thu trên cùng timestamp hợp lệ của mọi nhánh tham gia. Lúc bắt đầu, cố định DLPF và tập bảy nhánh hoặc bốn nhánh gia tốc nếu chưa xác nhận gyro. Điều khiển đổi nhánh chỉ đổi dữ liệu hiển thị. Bảng Accuracy giữ định dạng hiện có, kết quả chi tiết từng nhánh nằm trong JSON tải xuống và Serial.

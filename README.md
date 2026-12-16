@@ -1,99 +1,57 @@
 # MPU6050 Inclination Monitor
 
-Firmware kiểm thử góc nghiêng trên ESP32-WROOM-32 và MPU6050. Thiết bị lấy mẫu ở 50 Hz, chạy các nhánh lọc trên cùng mẫu và phục vụ dashboard offline qua Wi-Fi AP.
+Firmware kiểm thử góc nghiêng cho ESP32-WROOM và MPU6050. Các nhánh DSP dùng cùng khung lấy mẫu 50 Hz. Dashboard chạy offline qua Wi-Fi AP.
 
-## Kết nối và build
+## Build và kết nối
 
-| Chân | Kết nối |
-|---|---|
-| SDA | GPIO21 |
-| SCL | GPIO22 |
-| GND | GND chung |
-| VCC | 3,3 V nếu module hỗ trợ |
-| AD0 | LOW cho 0x68, HIGH cho 0x69 |
-| dashboard ESP32 | http://192.168.4.1 |
-
-Driver dò hai địa chỉ mặc định. Nếu có hai thiết bị cùng bus, đặt địa chỉ cụ thể trong [Config.h](src/Config.h). Bus dùng 400 kHz. Đặt **kI2cHz = 100000** và build lại để thử truyền thông ở 100 kHz. Pull-up I²C phải phù hợp với mức logic 3,3 V. MPU6050 dùng ±2 g và ±250 °/s. [Sơ đồ thanh ghi MPU6050 của TDK InvenSense](https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Register-Map.pdf)
-
-### Build và kết nối Wi-Fi
-
-Dùng Arduino ESP32 Core **3.3.11** với board **ESP32 Dev Module**.
+Dùng Arduino ESP32 Core **3.3.11**, board **ESP32 Dev Module**. Nối SDA GPIO21, SCL GPIO22, nguồn và I²C pull-up 3,3 V. Driver dò 0x68 và 0x69, dùng ±2 g và ±250 °/s. Chỉnh địa chỉ, chân bus và clock trong [Config.h](src/Config.h). Mặc định I²C 400 kHz. Khi kiểm tra đường bus dài hoặc không ổn định, có thể thử 100 kHz và ghi lại cấu hình.
 
 ~~~sh
 arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all .
 ~~~
 
-Serial Monitor chạy ở **115200 baud**. Chọn **Newline**, gửi **WIFI**, nhập SSID và mật khẩu theo từng dòng rồi nhấn **EN/RESET**. Firmware lưu cặp Wi-Fi trong NVS. Khi chưa cấu hình, mạng mặc định là **MPU6050-Monitor** với mật khẩu in qua Serial lúc boot. Sau khi kết nối, mở [dashboard](http://192.168.4.1/). Một bản build riêng có thể dùng **src/WifiLocal.h** để đặt mật khẩu mặc định cục bộ. Git bỏ qua file này.
+Mở Serial Monitor ở **115200 baud**, chọn **Newline**, gửi **WIFI**, nhập tên mạng và mật khẩu theo từng dòng rồi nhấn **EN/RESET**. Nếu chưa lưu cấu hình, firmware dùng mạng **MPU6050-Monitor** và in mật khẩu ngẫu nhiên lúc boot. Kết nối AP rồi mở [dashboard](http://192.168.4.1/). File tùy chọn **src/WifiLocal.h** được Git bỏ qua.
 
-## Đo góc và hiệu chuẩn
+## Hiệu chuẩn và baseline
 
-Gắn +Z hướng lên ở tư thế thẳng đứng. Để thiết bị đứng yên khi boot. Hiệu chuẩn gyro cần **2.000 mẫu hợp lệ** đạt kiểm tra tĩnh, khoảng 40 giây ở 50 Hz và giới hạn tối đa 120 giây. Firmware bỏ khung lỗi và chịu được tối đa 5 khung mất trên mỗi cửa sổ 50 mẫu khi thời gian giữa các mẫu hợp lệ không vượt 80 ms. Chuyển động, chuẩn trọng lực sai hoặc độ nhiễu vượt ngưỡng khởi động lại quá trình kiểm tra tĩnh. Dashboard ghi bộ đếm riêng theo từng nguyên nhân. Firmware khởi tạo góc từ gia tốc hợp lệ và dùng gia tốc đã hiệu chỉnh theo hệ số đã nạp. Khi chưa có hệ số riêng, dashboard hiển thị *factory scale*. Tư thế nghiêng tĩnh vẫn giữ góc tuyệt đối của nó.
+- Giữ IMU đứng yên khi boot hoặc khi nhấn **Calibrate**. Đồng hồ 120 giây bắt đầu ở khung hợp lệ đầu tiên. 2.000 mẫu tĩnh cần khoảng 40 giây ở 50 Hz. Các khoảng gián đoạn tối đa 80 ms và tối đa 5 khung mất mỗi cửa sổ 50 mẫu được bỏ qua. Chuyển động thật hoặc độ nhiễu vượt ngưỡng làm kiểm tra tĩnh bắt đầu lại. Dashboard và API phân biệt lỗi bus, khung mất, norm trọng lực, nhiễu và bias ngoài miền. Có thể nhấn **Calibrate** lại sau timeout.
+- Calibrate gyro ở bất kỳ tư thế tĩnh được hỗ trợ. Bias của phiên trước trong NVS được đánh dấu chưa xác nhận cho tới khi thu lại dữ liệu tĩnh của phiên mới. Hệ số gia tốc đã xác nhận được nạp ngay. Nhiệt độ die thực tế được ghi cùng với bias. Nhiệt độ tham chiếu theo bài báo là 25 °C.
+- Nhập **ACC bx by bz sx sy sz** để lưu hệ số gia tốc đã kiểm chứng. Với gá chuẩn sáu mặt, cho mỗi trục tính **offset = (plus + minus)/2** và **scale = 2/(plus − minus)** từ trung bình ±1 g trong hệ trục cảm biến. **ACC LEVEL** chỉ dùng khi dụng cụ độc lập xác nhận mặt phẳng ngang và +Z của hệ công trình hướng lên. Lệnh này lấy offset theo vector chuẩn, giữ scale và xóa baseline cũ khi hoàn tất. Cấu hình **kMountingX/Y/Z** dùng các chỉ số trục ký dấu của cảm biến, ví dụ **2, −1, 3** cho phép quay đúng hệ tay phải.
+- **Set baseline** chụp tư thế từ nhánh đang chọn khi mẫu mới và ổn định. Nếu gyro chưa xác nhận, người dùng xác nhận baseline **accelerometer only** trước khi lưu. Khi đang xem nhánh fusion chưa sẵn sàng, phương án dự phòng dùng nhánh Calibrated. Baseline giữ góc, vector trọng lực và tên nguồn khi đổi nhánh. Góc tương đối Z là góc giữa hai vector trọng lực. Giá trị tuyệt đối giữ nguyên.
 
-- **Set baseline** chụp tư thế tham chiếu hiện tại khi Moving Average đã sẵn sàng. Thao tác này giữ nguyên các góc tuyệt đối. ΔX/ΔY là chênh lệch từng trục, còn ΔZ là góc giữa hai vector trọng lực.
-- Cảnh báo thử nghiệm theo điều kiện (15)–(17) của bài báo. Mặt cắt X/Y dùng chênh lệch với X/Y baseline, còn Z dùng chênh lệch độ lớn góc tuyệt đối. Mỗi trục so ngưỡng **≥ 0,30°**. ΔZ hình học là số đo riêng.
-- Thử hệ số accelerometer bằng sáu tư thế ±X, ±Y, ±Z đã được xác nhận. Trên mỗi trục, lấy hai giá trị trung bình tính bằng g và tính **offset = (plus + minus)/2**, **scale = 2/(plus − minus)**. Dùng thiết bị tham chiếu độc lập để xác nhận hệ số rồi nhập qua lệnh **ACC**. Giữ nguyên các thanh ghi factory trim.
-- Dữ liệu hiệu chuẩn được lưu trong NVS với version và CRC. Bắt đầu mỗi phiên đo bằng gyro bias mới. Baseline tồn tại trong RAM và chỉ thay đổi qua lệnh, khi đổi hiệu chuẩn gia tốc, khi đổi tham số lọc hoặc khi khởi động lại.
-- Compensation nhiệt theo dõi cảm biến nội bộ. Nhánh thử nghiệm nhận hệ số thực nghiệm theo từng trục và chỉ áp dụng trong khoảng nhiệt đã khai báo.
+## Bảy chế độ đo
 
-## Chuỗi xử lý
+| ID | Nhánh | Xử lý |
+|---:|---|---|
+| 0 | Raw Accelerometer | Góc từ gia tốc gốc đã đổi sang hệ công trình |
+| 1 | Calibrated | Góc từ gia tốc đã hiệu chỉnh offset/scale |
+| 2 | Complementary | Roll/pitch từ trọng lực và gyro bias đã xác nhận |
+| 3 | Kalman Standalone | X/Y từ gia tốc đã hiệu chỉnh, Kalman 1D chỉ lọc Z |
+| 4 | Complementary + Kalman | X/Y từ complementary, Kalman 1D lọc Z hình học |
+| 5 | Moving Average | Trung bình trượt riêng trên X/Y/Z của Calibrated |
+| 6 | Hybrid Final | Trung bình trượt trên X/Y/Z của Complementary + Kalman |
 
-~~~text
-MPU6050 → hiệu chuẩn → Roll/Pitch từ trọng lực
-        → Complementary X/Y → góc không gian từ vector hợp nhất
-        → Kalman 1D trên góc không gian → Moving Average (10)
-~~~
+Hybrid Final được chọn mặc định. Bộ lọc giữ tham số ban đầu của bài báo với **50 Hz**, **α = 0,98**, **Q = 0,001 °² mỗi 20 ms**, **R = 0,03 °²** và **N = 10**. Kalman là random walk vô hướng của Z, không ước lượng bias gyro. Roll/pitch dùng đạo hàm Euler từ tốc độ quay thân đã trừ bias. Z tuyệt đối dùng hướng trọng lực hợp nhất so với +Z. Miền fusion hỗ trợ roll nằm trong ±90° và pitch trong ±80°; giao diện báo khi ngoài miền. DLPF mặc định **CFG 4**, driver để ODR 100 Hz rồi lấy khung mới nhất theo lịch 50 Hz của host. Đổi nhánh hiển thị giữ nguyên lịch và trạng thái bộ lọc. Đổi DLPF tạo lượt đo phần cứng mới.
 
-Nhánh mặc định chuyển tốc độ quay thân sang đạo hàm Euler roll/pitch tại tư thế hiện tại. Firmware dùng DLPF mặc định, α = 0,98, Q = 0,001, R = 0,03 và N = 10. Cửa sổ đủ 10 mẫu hợp lệ liên tiếp mới công bố đầu ra cuối và xét cảnh báo. Các nhánh độc lập gồm Raw, Calibrated, Complementary, Kalman standalone, Complementary + Kalman, Moving Average, xấp xỉ góc nhỏ trong bài báo, median thử nghiệm và bù nhiệt thử nghiệm. Chọn bộ lọc chỉ đổi nhánh hiển thị. Median và nhánh bù nhiệt đã có hệ số chạy song song trên cùng luồng mẫu. Biểu đồ lưu tối đa 960 snapshot, cho phép xem 30/60/120 giây và ngắt đường tại khung mất hoặc cấu hình DLPF khác. Kết hợp chế độ Moving Average với công tắc DLPF để đo hai cấu hình phần cứng. Phép A/B DLPF dùng hai lượt thu riêng với cùng kích thích tham chiếu.
-
-Phần mềm tái hiện cùng trình tự xử lý như bài báo CTUJoISD bản sửa 04-11-26 và dùng hình học vector của roll/pitch hợp nhất ở nhánh mặc định. Nhánh **Paper Small-angle** tính X/Y theo các công thức (4)–(7) và góc tổng theo xấp xỉ (8). [Báo cáo kiểm thử](TEST_REPORT.md) nêu quy ước trục, chênh lệch giữa hai nhánh và giới hạn đã xác minh.
+Các nhánh Paper Small-angle, Median Hybrid và Temperature Hybrid được gỡ khỏi bản chạy. Báo cáo đối chứng trước đây vẫn có trong lịch sử. [Báo cáo kiểm thử](TEST_REPORT.md)
 
 ## Accuracy Test
 
-Đặt MPU6050 và dụng cụ tham chiếu độc lập ở cùng tư thế. Chọn bộ lọc đo, nhập roll/pitch chuẩn và chọn 30 hoặc 60 giây. Có thể để trống Total Tilt để suy ra từ hình học của roll/pitch. Nếu nhập cả ba, tổng nghiêng nhập tay phải cách kết quả hình học không quá **0,10°**. Firmware chờ 5 giây để ổn định rồi tính MAE, RMSE, SD và peak-to-peak cho ba kênh trên cùng tập mẫu hợp lệ. Với Paper Small-angle, tham chiếu roll/pitch được chuyển sang hai góc phương trong bài báo trước khi so sánh.
+Nhập các góc từ dụng cụ tham chiếu độc lập. Nếu nhập đủ roll/pitch, có thể để trống Z để suy ra bằng hình học. Nếu có cả ba, Z nhập phải phù hợp trong 0,10°. Một kênh thiếu tham chiếu hiển thị **N/A** cho sai số. Bỏ trống tất cả để đo độ ổn định.
 
-Khi kết thúc hoặc bấm **Stop test**, kết quả và thông tin tham chiếu, bộ lọc, DLPF, trạng thái hiệu chuẩn và timestamps được giữ trong RAM. Bấm **Download JSON** để lưu bản kết quả. Các phép đo thiếu dữ liệu hiện **N/A**. Lựa chọn bộ lọc hiển thị trong lúc chạy giữ nguyên bộ lọc đã chọn cho phép đo. Các mốc thời gian là microsecond kể từ khi ESP32 khởi động.
+Phiên đo chờ 5 giây rồi thu 30 hoặc 60 giây. Firmware tính trên luồng 50 Hz và chỉ nhận timestamp mà mọi nhánh tham gia đều sẵn sàng. Nếu phiên bắt đầu khi gyro chưa xác nhận, bốn nhánh gia tốc tham gia cố định. Đổi nhánh xem trong lúc đo giữ nguyên cấu hình phiên. **Download JSON** sau khi kết thúc để lưu MAE, RMSE, sai số tuyệt đối cực đại, bias, SD, peak-to-peak, drift và số mẫu theo từng trục và bộ lọc.
 
-## Serial
+## Serial và kiểm thử
 
 | Lệnh | Tác dụng |
 |---|---|
-| H | Trợ giúp |
-| DEV / REL | Log chi tiết hoặc log vận hành |
-| 0 / T 0.1 0 | Đo với tham chiếu độc lập ở nhánh đang chọn, chờ 5 giây và đo 60 giây |
-| X / I | Hủy phiên tham chiếu hoặc thử kết nối lại MPU6050 |
-| G / C | Bắt đầu hoặc hủy hiệu chuẩn gyro |
-| B / U | Đặt hoặc xóa baseline |
-| R | Đặt lại thống kê trực tiếp |
-| D 0 / D 1 | Tắt hoặc bật cấu hình DLPF mặc định |
-| M 0 … M 8 | Chọn nhánh theo thứ tự hiển thị trên dashboard |
-| F 0.98 0.001 0.03 10 0.30 | Đặt α, Q, R, N và ngưỡng trong RAM |
-| ACC bx by bz sx sy sz | Lưu offset (g) và scale đã xác nhận |
-| TEMP Tref Tmin Tmax Gx Gy Gz Ax Ay Az | Cài hệ số dps/°C và g/°C cho nhánh thử nghiệm trong RAM |
+| H, DEV, REL | Trợ giúp, log chi tiết, log vận hành |
+| 0 hoặc T 0.1 0, X | Thử 60 giây với góc chuẩn; dừng thử |
+| G, C | Bắt đầu hoặc hủy hiệu chuẩn gyro |
+| B, B ACC, U | Đặt baseline, xác nhận baseline chỉ gia tốc, xóa baseline |
+| ACC LEVEL hoặc ACC bx by bz sx sy sz | Đo offset trên gá ngang độc lập hoặc nhập hệ số đã kiểm chứng |
+| I, R | Thử kết nối lại, đặt lại thống kê |
+| D 0 hoặc D 1, M 0…6 | Tắt/bật DLPF, chọn chế độ đo |
+| F 0.98 0.001 0.03 10 0.30 | Đặt α, Q, R, N và ngưỡng cảnh báo trong RAM |
 
-DEV và dashboard đọc cùng snapshot. Lệnh **T** và Accuracy Test dùng cùng phép tính và cùng định nghĩa tư thế tham chiếu.
-
-## Kiến trúc và kiểm thử
-
-- Thu mẫu và kết nối lại thực hiện trên một task FreeRTOS ưu tiên 3 ở core 1. Tác vụ Arduino lo Wi-Fi, HTTP, Serial và lưu NVS. Lệnh và snapshot đi qua queue tĩnh, với một bản snapshot mới nhất trên ESP32.
-- Thời gian lấy mẫu dùng đồng hồ monotonic. Snapshot ghi chu kỳ, jitter, P95/P99, thời gian xử lý, độ trễ từ lịch phát tác vụ đến kết quả, deadline miss, số mẫu rơi, lỗi I²C và stack còn lại. Flash, bus và Wi-Fi vẫn cần được đo trên thiết bị.
-- Chạy bộ kiểm thử bằng **python tests/run_tests.py** với GCC hoặc Clang C++17. Tham số **--cxx** chọn executable khi compiler nằm ngoài PATH. [Báo cáo kiểm thử](TEST_REPORT.md)
-
-| Module | Trách nhiệm |
-|---|---|
-| [MPU6050Driver](src/MPU6050Driver/README.md) | Cấu hình và lấy dữ liệu MPU6050 qua I²C |
-| [SensorCalibration](src/SensorCalibration/README.md) | Hiệu chuẩn tĩnh, áp dụng hệ số và NVS |
-| [TiltCalculator](src/TiltCalculator/README.md) | Hệ trục, roll/pitch và hình học góc |
-| [ComplementaryFilter](src/ComplementaryFilter/README.md) | Hợp nhất gia tốc và tốc độ góc theo từng trục |
-| [KalmanFilter](src/KalmanFilter/README.md) | Kalman scalar với mô hình random walk |
-| [MovingAverageFilter](src/MovingAverageFilter/README.md) | Trung bình trượt với bộ đệm vòng |
-| [MedianFilter](src/MedianFilter/README.md) | Nhánh median thử nghiệm |
-| [TemperatureCompensation](src/TemperatureCompensation/README.md) | Bù nhiệt với hệ số đặc trưng cảm biến |
-| [SignalStatistics](src/SignalStatistics/README.md) | Thống kê tín hiệu và jitter |
-| [InclinationPipeline](src/InclinationPipeline/README.md) | So sánh nhánh, baseline và cảnh báo |
-| [MonitorRuntime](src/MonitorRuntime/README.md) | Điều phối lấy mẫu và cung cấp snapshot |
-| [WiFiManager](src/WiFiManager/README.md) | Khởi động AP |
-| [WebDashboard](src/WebDashboard/README.md) | API và giao diện offline |
-
-## Tích hợp sang Tower Node
-
-Xem [ghi chú tích hợp](NODE_INTEGRATION.md) để ánh xạ vào **TowerSensors** và duy trì các chức năng LoRa, OLED, LM35 và đo pin.
+Chạy **python tests/run_tests.py** với GCC hoặc Clang C++17 và **node tests/test_dashboard.js**. Tách biệt core đo, mạng và giao diện theo [ghi chú tích hợp Node](NODE_INTEGRATION.md).

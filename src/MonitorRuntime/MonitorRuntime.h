@@ -9,8 +9,8 @@
 namespace monitor {
 
 enum class Action : uint8_t {
-  Baseline, ClearBaseline, Calibrate, CancelCalibration, Select, Dlpf, Reconnect,
-  SaveAccel, ResetStats, StartReference, CancelReference, ResetReference, TemperatureModel, FilterParameters
+  Baseline, BaselineAccel, ClearBaseline, Calibrate, CalibrateLevel, CancelCalibration,
+  Select, Dlpf, Reconnect, SaveAccel, ResetStats, StartReference, CancelReference, ResetReference, FilterParameters
 };
 
 struct Command {
@@ -19,13 +19,13 @@ struct Command {
   uint32_t ticket = 0;
   imu::AccelCalibration accel;
   ReferenceSettings reference;
-  imu::TemperatureModel temperature;
   imu::FilterSettings filters;
 };
 
 enum class CommandReason : uint8_t {
   Applied, ReferenceActive, CalibrationActive, CalibrationInactive, SensorUnavailable,
-  BaselineUnavailable, StageUnavailable, InvalidSetting, InvalidReference, ReferenceInactive
+  BaselineUnavailable, BaselineMoving, BaselineConfirmation, StageUnavailable, InvalidSetting,
+  InvalidReference, ReferenceInactive
 };
 
 struct CommandReceipt {
@@ -46,11 +46,12 @@ struct Telemetry {
   imu::CalibrationDiagnostics calibrationIssues;
   imu::Vec3 bias;
   ReferenceRecord reference;
-  StatsView stats[imu::StageCount], referenceAxes[3];
+  StatsView stats[imu::StageCount], referenceAxes[imu::StageCount][3];
   uint32_t stageSamples[imu::StageCount]{}, continuity[imu::StageCount]{};
   int64_t lastValidUs = 0;
-  float actualHz = NAN;
+  float actualHz = NAN, biasTemperatureC = NAN;
   uint32_t calibrationSamples = 0, i2cErrors = 0, dropped = 0, missed = 0, attempts = 0;
+  uint32_t startupFrames = 0, notReadyFrames = 0, i2cFailedFrames = 0, skippedSlots = 0;
   uint32_t accepted = 0, busHz = 0, jitterP95 = 0, jitterP99 = 0, stackFree = 0;
   uint32_t executionUs = 0, maxExecutionUs = 0, latencyUs = 0, maxLatencyUs = 0;
   int32_t jitterUs = 0;
@@ -59,7 +60,8 @@ struct Telemetry {
   CommandReceipt commands[kReceipts]{};
   uint32_t commandTicket = 0;
   uint8_t address = 0, dlpf = 0;
-  bool connected = false, accelConfirmed = false, gyroConfirmed = false;
+  bool connected = false, accelConfirmed = false, gyroConfirmed = false, gyroSaved = false;
+  bool calibrating = false, calibrationStable = false;
 };
 
 class MonitorRuntime {

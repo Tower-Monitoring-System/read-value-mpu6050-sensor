@@ -4,6 +4,13 @@
 namespace imu {
 namespace tilt {
 
+struct Mounting {
+  int8_t x = 1, y = 2, z = 3;
+  bool valid() const;
+  Vec3 apply(Vec3 sensor) const;
+  Vec3 verticalInSensorFrame() const;
+};
+
 Angles fromGravity(Vec3 gravity);
 Angles paperAxes(Vec3 gravity);
 Angles fromAxes(float roll, float pitch);

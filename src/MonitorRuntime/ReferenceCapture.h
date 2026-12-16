@@ -5,7 +5,7 @@ namespace monitor {
 
 struct StatsView {
   float mean = NAN, sd = NAN, rms = NAN, min = NAN, max = NAN, peakToPeak = NAN, drift = NAN;
-  float mae = NAN, rmse = NAN;
+  float mae = NAN, rmse = NAN, maxError = NAN, meanError = NAN;
   uint32_t count = 0;
 };
 
@@ -18,6 +18,7 @@ struct ReferenceSettings {
   imu::Angles angles;
   unsigned seconds = 60;
   bool totalInferred = true;
+  bool withReference = true;
 };
 
 struct ReferenceRecord {
@@ -41,12 +42,12 @@ class ReferenceCapture {
   bool reset();
   bool active() const;
   const ReferenceRecord& record() const { return record_; }
-  StatsView axis(unsigned i) const { return statisticsView(axes_[i]); }
+  StatsView axis(imu::Stage stage, unsigned i) const { return statisticsView(axes_[stage][i]); }
+  StatsView axis(unsigned i) const { return axis(record_.stage, i); }
 
  private:
   ReferenceRecord record_;
-  imu::Angles expected_;
-  imu::SignalStatistics axes_[3];
+  imu::SignalStatistics axes_[imu::StageCount][3];
 };
 
 } // namespace monitor

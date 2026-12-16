@@ -13,9 +13,12 @@ void SignalStatistics::add(double sample, double seconds, double reference) {
 
   if (isfinite(reference)) {
     const double error = sample - reference;
-    absError_ += fabs(error);
-    squaredError_ += error * error;
-    ++referenceCount_;
+    if (isfinite(error) && isfinite(error * error)) {
+      absError_ += fabs(error);
+      squaredError_ += error * error;
+      meanError_ += (error - meanError_) / ++referenceCount_;
+      maxError_ = fmax(maxError_, fabs(error));
+    }
   }
   if (isfinite(seconds)) {
     ++timeCount_;
