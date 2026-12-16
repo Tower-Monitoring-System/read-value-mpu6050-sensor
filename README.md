@@ -11,20 +11,9 @@ Firmware kiểm thử góc nghiêng trên ESP32-WROOM-32 và MPU6050. Thiết b�
 | GND | GND chung |
 | VCC | 3,3 V nếu module hỗ trợ |
 | AD0 | LOW cho 0x68, HIGH cho 0x69 |
+| dashboard ESP32 | http://192.168.4.1 |
 
 Driver dò hai địa chỉ mặc định. Nếu có hai thiết bị cùng bus, đặt địa chỉ cụ thể trong [Config.h](src/Config.h). Bus dùng 400 kHz. Đặt **kI2cHz = 100000** và build lại để thử truyền thông ở 100 kHz. Pull-up I²C phải phù hợp với mức logic 3,3 V. MPU6050 dùng ±2 g và ±250 °/s. [Sơ đồ thanh ghi MPU6050 của TDK InvenSense](https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Register-Map.pdf)
-
-Cài Arduino ESP32 Core **3.3.11** và chọn **ESP32 Dev Module** trong Arduino IDE. Firmware dùng Wire, WiFi, WebServer và Preferences đi kèm core. Với Arduino CLI, chạy các lệnh sau tại thư mục sketch.
-
-~~~sh
-arduino-cli core install esp32:esp32@3.3.11
-arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all .
-arduino-cli upload --fqbn esp32:esp32:esp32 -p COMx .
-~~~
-
-Mở Serial Monitor ở **115200 baud**, chọn **Newline**, rồi gửi **WIFI**. ESP32 sẽ hỏi tên mạng (SSID) và mật khẩu WPA2, mỗi mục một dòng. SSID dài 1–32 byte. Mật khẩu dài 8–63 ký tự ASCII in được. Khi thiết bị báo đã lưu, nhấn **EN/RESET** để áp dụng. Kết nối vào mạng vừa đặt rồi mở [dashboard ESP32 tại 192.168.4.1](http://192.168.4.1/).
-
-ESP32 lưu cặp SSID và mật khẩu trong NVS qua các lần khởi động. Gửi **/cancel** để hủy lúc đang nhập, hoặc **WIFI RESET** rồi khởi động lại để trở về cài đặt trong **src/Config.h**. Mặc định SSID là **MPU6050-Monitor**. Nếu mật khẩu trong Config để trống, mật khẩu ngẫu nhiên được in qua Serial mỗi lần boot. Dashboard gửi snapshot khoảng 8 Hz và lưu tối đa 480 điểm trong mỗi tab.
 
 ## Đo góc và hiệu chuẩn
 
