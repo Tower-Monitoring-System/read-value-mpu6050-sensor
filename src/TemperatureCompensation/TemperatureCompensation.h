@@ -15,6 +15,7 @@ class TemperatureCompensation {
  public:
   bool configure(const TemperatureModel& model);
   void disable() { enabled_ = false; }
+  bool configured() const { return enabled_; }
   bool apply(float temperatureC, float gyroBiasTemperatureC, Vec3& accelerationG, Vec3& gyroDps) const;
 
  private:

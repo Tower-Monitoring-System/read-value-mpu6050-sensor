@@ -13,7 +13,11 @@ struct Angles {
   float roll = NAN, pitch = NAN, tilt = NAN;
 };
 
-enum class SampleStatus : uint8_t { Offline, Starting, I2cError, NotReady, Saturated, Valid };
+enum class SampleStatus : uint8_t { Offline, Starting, I2cError, NotReady, Saturated, Valid, GyroSaturated };
+
+inline bool hasAcceleration(SampleStatus status) {
+  return status == SampleStatus::Valid || status == SampleStatus::GyroSaturated;
+}
 
 struct Sample {
   int64_t timeUs = 0;

@@ -28,9 +28,27 @@ def main():
             options.cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
             "-I", source, root / "tests" / "test_dsp.cpp",
             *(source / module / (module + ".cpp") for module in modules),
+            source / "MonitorRuntime" / "ReferenceCapture.cpp",
             "-o", executable,
         ], check=True, env=env)
         subprocess.run([executable, *([options.replay] if options.replay else [])], check=True, env=env)
+        driver_test = executable.with_name("driver_" + executable.name)
+        subprocess.run([
+            options.cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+            "-I", root / "tests" / "mock", "-I", source, root / "tests" / "test_driver.cpp",
+            source / "MPU6050Driver" / "MPU6050Driver.cpp", "-o", driver_test,
+        ], check=True, env=env)
+        subprocess.run([driver_test], check=True, env=env)
+        runtime_test = executable.with_name("runtime_" + executable.name)
+        subprocess.run([
+            options.cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+            "-I", root / "tests" / "mock", "-I", source, root / "tests" / "test_runtime.cpp",
+            source / "MonitorRuntime" / "MonitorRuntime.cpp", source / "MonitorRuntime" / "ReferenceCapture.cpp",
+            source / "MPU6050Driver" / "MPU6050Driver.cpp",
+            *(source / module / (module + ".cpp") for module in modules),
+            "-o", runtime_test,
+        ], check=True, env=env)
+        subprocess.run([runtime_test], check=True, env=env)
 
 
 if __name__ == "__main__":

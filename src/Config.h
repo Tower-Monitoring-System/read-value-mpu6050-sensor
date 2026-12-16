@@ -22,6 +22,8 @@ constexpr float kMaxFusionPitchDeg = 80.0f;
 constexpr unsigned kCalibrationSamples = 2000;
 constexpr int64_t kCalibrationTimeoutUs = 120000000;
 constexpr unsigned kCalibrationMotionWindow = 50;
+constexpr int64_t kCalibrationMaxGapUs = 80000;
+constexpr unsigned kCalibrationMaxMissesPerWindow = 5;
 constexpr float kCalibrationGravityToleranceG = 0.12f;
 constexpr float kCalibrationGyroLimitDps = 5.0f;
 constexpr float kCalibrationAccelSdG = 0.008f, kCalibrationGyroSdDps = 0.20f;
@@ -32,7 +34,11 @@ constexpr bool kDevelopmentSerial = false;
 constexpr unsigned kDisplayDecimals = 3;
 constexpr unsigned kPollIntervalMs = 125;
 constexpr char kApSsid[] = "MPU6050-Monitor";
-constexpr char kApPassword[] = "nguyenhien"; // Empty generates a unique passphrase on every boot.
+#if __has_include("WifiLocal.h")
+#include "WifiLocal.h"
+#else
+constexpr char kApPassword[] = "";
+#endif
 constexpr uint8_t kApAddress[4] = {192, 168, 4, 1};
 constexpr uint8_t kApChannel = 1, kApMaxClients = 3;
 

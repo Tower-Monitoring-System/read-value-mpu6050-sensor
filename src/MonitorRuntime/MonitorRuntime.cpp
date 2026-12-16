@@ -6,15 +6,10 @@
 #include "../TiltCalculator/TiltCalculator.h"
 
 namespace monitor {
-namespace {
-constexpr int64_t kSettleUs = 5000000, kReferenceDurationUs = 60000000;
-
-StatsView view(const imu::SignalStatistics& s) {
-  return {float(s.mean()), float(s.standardDeviation()), float(s.rms()), float(s.min()),
-          float(s.max()), float(s.peakToPeak()), float(s.driftPerHour()), float(s.mae()),
-          float(s.rmse()), uint32_t(s.count())};
-}
-}
+const char* const kStageNames[imu::StageCount] = {
+  "Raw accelerometer", "Calibrated", "Complementary", "Kalman standalone",
+  "Complementary + Kalman", "Moving average", "Paper small-angle", "Median hybrid", "Temperature hybrid"
+};
 
 bool MonitorRuntime::begin() {
   snapshotQueue_ = xQueueCreateStatic(1, sizeof(Telemetry), snapshotMemory_, &snapshotControl_);
@@ -56,11 +51,15 @@ void MonitorRuntime::run() {
 
     const int64_t startedUs = esp_timer_get_time();
     Command command{};
-    if (xQueueReceive(commandQueue_, &command, 0) == pdTRUE) {
-      live_.commandOk = execute(command, startedUs);
-      live_.commandTicket = command.ticket;
-    }
+    const bool received = xQueueReceive(commandQueue_, &command, 0) == pdTRUE;
+    const auto reason = received ? execute(command, startedUs) : CommandReason::Applied;
     sample(esp_timer_get_time(), skipped);
+    if (received) {
+      live_.commandTicket = command.ticket;
+      live_.commands[command.ticket % Telemetry::kReceipts] = {
+          command.ticket, reason, live_.stage, live_.dlpf, live_.calibrationState,
+          live_.reference.state, live_.angles.baselineSet};
+    }
     const int64_t finishedUs = esp_timer_get_time();
     live_.executionUs = uint32_t(finishedUs - startedUs);
     live_.latencyUs = finishedUs > scheduledUs ? uint32_t(finishedUs - scheduledUs) : 0;
@@ -89,9 +88,15 @@ void MonitorRuntime::serviceStorage() {
   }
 }
 
-void MonitorRuntime::clearStatistics() {
+void MonitorRuntime::clearStageStatistics() {
   for (auto& s : stats_) s = {};
   for (auto& s : live_.stats) s = {};
+  for (auto& n : live_.stageSamples) n = 0;
+  for (auto& epoch : live_.continuity) ++epoch;
+}
+
+void MonitorRuntime::clearStatistics() {
+  clearStageStatistics();
   period_ = jitter_ = {};
   jitterHistogram_ = {};
   i2cErrorsAtReset_ = driver_.errors();
@@ -100,86 +105,97 @@ void MonitorRuntime::clearStatistics() {
   live_.maxExecutionUs = live_.maxLatencyUs = 0;
   live_.periodMinUs = live_.periodMeanUs = live_.periodMaxUs = live_.jitterSdUs = NAN;
   live_.jitterP95 = live_.jitterP99 = 0;
-  previousUs_ = 0;
+  previousUs_ = rateWindowUs_ = 0;
+  live_.actualHz = NAN;
+  rateWindowAccepted_ = 0;
 }
 
-bool MonitorRuntime::execute(const Command& c, int64_t nowUs) {
-  const bool referenceActive = live_.referenceState == ReferenceState::Recording ||
-                               live_.referenceState == ReferenceState::Settling;
+CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
+  using Reason = CommandReason;
+  const bool testing = capture_.active();
   switch (c.action) {
     case Action::Baseline:
-      return driver_.connected() && nowUs - live_.sample.timeUs <= 3 * config::kSampleIntervalUs / 2 &&
-             pipeline_.setBaseline(live_.angles);
+      if (!driver_.connected()) return Reason::SensorUnavailable;
+      if (nowUs - live_.sample.timeUs > 3 * config::kSampleIntervalUs / 2 ||
+          !pipeline_.setBaseline(live_.angles)) return Reason::BaselineUnavailable;
+      return Reason::Applied;
     case Action::ClearBaseline:
       pipeline_.clearBaseline();
-      return true;
+      return Reason::Applied;
     case Action::Calibrate:
-      if (referenceActive || calibration_.state() == imu::CalibrationState::Collecting) return false;
+      if (testing) return Reason::ReferenceActive;
+      if (calibration_.active()) return Reason::CalibrationActive;
       calibration_.start(nowUs);
-      pipeline_.reset();
-      return true;
+      return Reason::Applied;
     case Action::CancelCalibration:
-      if (calibration_.state() != imu::CalibrationState::Collecting) return false;
+      if (!calibration_.active()) return Reason::CalibrationInactive;
       calibration_.cancel();
-      return true;
+      return Reason::Applied;
     case Action::Select:
-      if (c.argument >= imu::StageCount || referenceActive) return false;
+      if (c.argument >= imu::StageCount) return Reason::InvalidSetting;
       live_.stage = static_cast<imu::Stage>(c.argument);
-      return true;
+      return Reason::Applied;
     case Action::Dlpf:
-      if (referenceActive || calibration_.state() == imu::CalibrationState::Collecting ||
-          c.argument > 6) return false;
-      if (driver_.dlpf() != c.argument) {
-        driver_.reconfigure(c.argument);
-        calibration_.interrupt();
-        pipeline_.reset();
-        clearStatistics();
-      }
-      return true;
-    case Action::Reconnect:
-      if (referenceActive) return false;
-      driver_.reconfigure(driver_.dlpf());
-      calibration_.interrupt();
+      if (c.argument > 6) return Reason::InvalidSetting;
+      if (driver_.dlpf() == c.argument) return Reason::Applied;
+      if (testing) return Reason::ReferenceActive;
+      if (calibration_.active()) return Reason::CalibrationActive;
+      driver_.reconfigure(c.argument);
       pipeline_.reset();
-      return true;
+      clearStageStatistics();
+      return Reason::Applied;
+    case Action::Reconnect:
+      if (testing) return Reason::ReferenceActive;
+      driver_.reconfigure(driver_.dlpf());
+      if (calibration_.active()) calibration_.interrupt();
+      pipeline_.reset();
+      return Reason::Applied;
     case Action::SaveAccel:
-      if (referenceActive || calibration_.state() == imu::CalibrationState::Collecting ||
-          !calibration_.setAccelerometer(c.accel)) return false;
+      if (testing) return Reason::ReferenceActive;
+      if (calibration_.active()) return Reason::CalibrationActive;
+      if (!calibration_.setAccelerometer(c.accel)) return Reason::InvalidSetting;
       pipeline_.clearBaseline();
       pipeline_.reset();
-      clearStatistics();
+      clearStageStatistics();
       xQueueOverwrite(storageQueue_, &calibration_.data());
-      return true;
+      return Reason::Applied;
     case Action::ResetStats:
       clearStatistics();
-      return true;
-    case Action::StartReference:
-      if (referenceActive || !driver_.connected() || !calibration_.data().gyroConfirmed ||
-          calibration_.state() == imu::CalibrationState::Collecting) return false;
-      reference_ = c.reference;
-      referenceStartUs_ = nowUs + kSettleUs;
-      live_.referenceState = ReferenceState::Settling;
-      for (auto& s : referenceStats_) s = {};
-      for (auto& s : referenceAxes_) s = {};
-      for (auto& s : live_.referenceStats) s = {};
-      for (auto& s : live_.referenceAxes) s = {};
-      return true;
+      return Reason::Applied;
+    case Action::StartReference: {
+      if (testing) return Reason::ReferenceActive;
+      if (calibration_.active()) return Reason::CalibrationActive;
+      if (!driver_.connected()) return Reason::SensorUnavailable;
+      if (live_.angles.states[live_.stage] != imu::StageState::Ready ||
+          live_.angles.dynamic || live_.angles.unsuitablePose) return Reason::StageUnavailable;
+      ReferenceRecord record;
+      record.settings = c.reference;
+      record.stage = live_.stage;
+      record.dlpf = driver_.dlpf();
+      record.calibration = calibration_.state();
+      record.accelConfirmed = calibration_.data().accelConfirmed;
+      record.gyroConfirmed = calibration_.data().gyroConfirmed;
+      return capture_.start(record, nowUs) ? Reason::Applied : Reason::InvalidReference;
+    }
     case Action::CancelReference:
-      if (!referenceActive) return false;
-      live_.referenceState = ReferenceState::Cancelled;
-      return true;
+      return capture_.stop(nowUs) ? Reason::Applied : Reason::ReferenceInactive;
+    case Action::ResetReference:
+      return capture_.reset() ? Reason::Applied : Reason::ReferenceActive;
     case Action::TemperatureModel:
-      if (referenceActive || !pipeline_.configureTemperature(c.temperature)) return false;
+      if (testing) return Reason::ReferenceActive;
+      if (!pipeline_.configureTemperature(c.temperature)) return Reason::InvalidSetting;
       stats_[imu::TemperatureHybrid] = {};
+      live_.stageSamples[imu::TemperatureHybrid] = 0;
       live_.stage = imu::TemperatureHybrid;
-      return true;
+      return Reason::Applied;
     case Action::FilterParameters:
-      if (referenceActive || calibration_.state() == imu::CalibrationState::Collecting ||
-          !pipeline_.configure(c.filters)) return false;
-      clearStatistics();
-      return true;
+      if (testing) return Reason::ReferenceActive;
+      if (calibration_.active()) return Reason::CalibrationActive;
+      if (!pipeline_.configure(c.filters)) return Reason::InvalidSetting;
+      clearStageStatistics();
+      return Reason::Applied;
   }
-  return false;
+  return Reason::InvalidSetting;
 }
 
 void MonitorRuntime::sample(int64_t nowUs, uint32_t skipped) {
@@ -197,53 +213,57 @@ void MonitorRuntime::sample(int64_t nowUs, uint32_t skipped) {
   previousUs_ = nowUs;
 
   live_.sample = driver_.read(nowUs, sequence_);
-  if (live_.sample.status == imu::SampleStatus::Valid) ++live_.accepted;
-  else ++live_.dropped;
+  if (imu::hasAcceleration(live_.sample.status)) {
+    ++live_.accepted;
+    live_.lastValidUs = nowUs;
+  } else if (live_.sample.status != imu::SampleStatus::Starting) {
+    ++live_.dropped;
+  }
+  if (!rateWindowUs_) {
+    rateWindowUs_ = nowUs;
+    rateWindowAccepted_ = live_.accepted;
+  } else if (nowUs - rateWindowUs_ >= 1000000) {
+    live_.actualHz = double(live_.accepted - rateWindowAccepted_) * 1000000 / (nowUs - rateWindowUs_);
+    rateWindowUs_ = nowUs;
+    rateWindowAccepted_ = live_.accepted;
+  }
   live_.connected = driver_.connected();
-  live_.address = driver_.address();
+  live_.address = live_.connected ? driver_.address() : 0;
   live_.busHz = driver_.busHz();
   live_.dlpf = driver_.dlpf();
   live_.i2cErrors = driver_.errors() - i2cErrorsAtReset_;
 
-  if (skipped && calibration_.state() == imu::CalibrationState::Collecting) calibration_.interrupt();
-  if (calibration_.update(live_.sample)) {
+  const bool calibrated = calibration_.update(live_.sample, skipped);
+  if (calibrated) {
     xQueueOverwrite(storageQueue_, &calibration_.data());
     pipeline_.reset();
   }
   live_.calibrationState = calibration_.state();
   live_.calibrationSamples = calibration_.collected();
+  live_.calibrationIssues = calibration_.diagnostics();
   live_.bias = calibration_.data().gyroBiasDps;
   live_.gyroConfirmed = calibration_.data().gyroConfirmed;
   live_.accelConfirmed = calibration_.data().accelConfirmed;
-  imu::CalibrationData active = calibration_.data();
-  if (live_.calibrationState == imu::CalibrationState::Collecting) active.gyroConfirmed = false;
-  live_.angles = pipeline_.update(live_.sample, active, live_.stage);
+  const auto previous = live_.angles;
+  live_.angles = pipeline_.update(live_.sample, calibration_.data());
+  for (uint8_t i = 0; i < imu::StageCount; ++i) {
+    const bool hasData = imu::stageHasData(live_.angles.states[i]);
+    if (live_.angles.gap || calibrated || (imu::stageHasData(previous.states[i]) && !hasData))
+      ++live_.continuity[i];
+    if (hasData) ++live_.stageSamples[i];
+  }
   updateStatistics(nowUs);
-  if (live_.attempts % 10 == 1) prepareReport();
+  const auto before = live_.reference.state;
+  capture_.update(live_.angles, nowUs);
+  live_.reference = capture_.record();
+  if (before != live_.reference.state || live_.attempts % 10 == 1) prepareReport();
 }
 
 void MonitorRuntime::updateStatistics(int64_t nowUs) {
-  if (live_.referenceState == ReferenceState::Settling && nowUs >= referenceStartUs_) {
-    live_.referenceState = ReferenceState::Recording;
-  }
-  if (live_.referenceState == ReferenceState::Recording &&
-      nowUs >= referenceStartUs_ + kReferenceDurationUs) {
-    live_.referenceState = ReferenceState::Complete;
-    prepareReport();
-  }
   if (live_.angles.dynamic || live_.angles.unsuitablePose) return;
-  const bool recording = live_.referenceState == ReferenceState::Recording;
-  const double t = nowUs * 1e-6;
-  const double referenceTime = (nowUs - referenceStartUs_) * 1e-6;
   for (uint8_t i = 0; i < imu::StageCount; ++i) {
-    const float z = live_.angles.stages[i].tilt;
-    stats_[i].add(z, t);
-    if (recording && live_.angles.ready) referenceStats_[i].add(z, referenceTime, reference_.tilt);
-  }
-  if (recording && live_.angles.ready) {
-    const imu::Angles a = live_.angles.stages[imu::Final];
-    referenceAxes_[0].add(a.roll, referenceTime, reference_.roll);
-    referenceAxes_[1].add(a.pitch, referenceTime, reference_.pitch);
+    if (live_.angles.states[i] == imu::StageState::Ready)
+      stats_[i].add(live_.angles.stages[i].tilt, nowUs * 1e-6);
   }
 }
 
@@ -255,11 +275,8 @@ void MonitorRuntime::prepareReport() {
   live_.jitterP95 = jitterHistogram_.percentile(95);
   live_.jitterP99 = jitterHistogram_.percentile(99);
   live_.stackFree = uxTaskGetStackHighWaterMark(nullptr);
-  for (uint8_t i = 0; i < imu::StageCount; ++i) {
-    live_.stats[i] = view(stats_[i]);
-    live_.referenceStats[i] = view(referenceStats_[i]);
-  }
-  for (uint8_t i = 0; i < 2; ++i) live_.referenceAxes[i] = view(referenceAxes_[i]);
+  for (uint8_t i = 0; i < imu::StageCount; ++i) live_.stats[i] = statisticsView(stats_[i]);
+  for (uint8_t i = 0; i < 3; ++i) live_.referenceAxes[i] = capture_.axis(i);
 }
 
 const char* sampleStatus(imu::SampleStatus status) {
@@ -269,7 +286,8 @@ const char* sampleStatus(imu::SampleStatus status) {
     case imu::SampleStatus::Offline: return "Disconnected";
     case imu::SampleStatus::I2cError: return "I2C error";
     case imu::SampleStatus::NotReady: return "No fresh sample";
-    case imu::SampleStatus::Saturated: return "Saturated";
+    case imu::SampleStatus::Saturated: return "Accelerometer saturated";
+    case imu::SampleStatus::GyroSaturated: return "Gyroscope saturated";
   }
   return "Invalid";
 }
@@ -277,6 +295,7 @@ const char* sampleStatus(imu::SampleStatus status) {
 const char* calibrationStatus(imu::CalibrationState state) {
   switch (state) {
     case imu::CalibrationState::Idle: return "Idle";
+    case imu::CalibrationState::Checking: return "Checking stability";
     case imu::CalibrationState::Collecting: return "Collecting";
     case imu::CalibrationState::Complete: return "Complete";
     case imu::CalibrationState::Timeout: return "Timeout";
@@ -291,9 +310,33 @@ const char* referenceStatus(ReferenceState state) {
     case ReferenceState::Settling: return "Settling";
     case ReferenceState::Recording: return "Recording";
     case ReferenceState::Complete: return "Complete";
-    case ReferenceState::Cancelled: return "Cancelled";
+    case ReferenceState::Stopped: return "Stopped";
   }
   return "Invalid";
+}
+
+const char* calibrationIssue(imu::CalibrationIssue issue) {
+  static constexpr const char* labels[] = {"None", "Sensor offline", "I2C read failure", "Sample gap",
+    "Motion detected", "Invalid gravity norm", "Accelerometer noise exceeded", "Gyroscope noise exceeded",
+    "Invalid sensor data", "Timeout"};
+  const unsigned index = static_cast<unsigned>(issue);
+  return index < sizeof(labels) / sizeof(labels[0]) ? labels[index] : "Unknown";
+}
+
+const char* stageStatus(imu::StageState state) {
+  static constexpr const char* labels[] = {"Sensor data unavailable", "Invalid accelerometer data",
+    "Waiting for gyro calibration", "Invalid gyroscope data", "Dynamic acceleration", "Mounting out of range",
+    "Sample gap", "Filter warming up", "Temperature model unavailable", "Temperature outside model range",
+    "Ready", "Gyro prediction", "Axis undefined"};
+  return labels[static_cast<unsigned>(state)];
+}
+
+const char* commandReason(CommandReason reason) {
+  static constexpr const char* labels[] = {"Applied", "Stop the accuracy test first",
+    "Gyro calibration is active", "Gyro calibration is not active", "Connect the MPU6050 first",
+    "Wait for a fresh moving-average measurement", "Wait for a ready measurement from the selected filter",
+    "Invalid setting", "Reference values are invalid or inconsistent", "Accuracy test is not active"};
+  return labels[static_cast<unsigned>(reason)];
 }
 
 } // namespace monitor

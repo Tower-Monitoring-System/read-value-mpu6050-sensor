@@ -1,12 +1,8 @@
 #include "SerialConsole.h"
 #include <Arduino.h>
-#include "../TiltCalculator/TiltCalculator.h"
 
 namespace monitor {
 namespace {
-
-constexpr const char* kStages[] = {"raw", "calibrated", "complementary", "kalman",
-                                  "hybrid", "moving-average", "paper-approx", "median", "temperature"};
 
 void help() {
   Serial.println("H help | DEV/REL log mode | 0 or T <roll> <pitch> reference capture | X cancel capture");
@@ -75,7 +71,7 @@ void SerialConsole::parse() {
                                isfinite(roll) && isfinite(pitch) &&
                                fabsf(roll) <= 75 && fabsf(pitch) <= 75)) {
     c.action = Action::StartReference;
-    c.reference = imu::tilt::fromAxes(roll, pitch);
+    c.reference.angles = {roll, pitch, NAN};
   } else if (!strcmp(line_, "X")) c.action = Action::CancelReference;
   else if (!strcmp(line_, "I")) c.action = Action::Reconnect;
   else if (!strcmp(line_, "G")) c.action = Action::Calibrate;
@@ -118,19 +114,19 @@ void SerialConsole::parse() {
 }
 
 void SerialConsole::reportReference() {
-  Serial.println("Reference capture, angles in degrees");
-  for (unsigned i = 0; i < imu::StageCount + 2u; ++i) {
-    const bool stage = i < imu::StageCount;
-    const StatsView& s = stage ? data_.referenceStats[i] : data_.referenceAxes[i - imu::StageCount];
+  Serial.printf("Reference capture: %s, angles in degrees\n", kStageNames[data_.reference.stage]);
+  constexpr const char* labels[] = {"X", "Y", "Z"};
+  for (unsigned i = 0; i < 3; ++i) {
+    const StatsView& s = data_.referenceAxes[i];
     if (!s.count) continue;
     Serial.printf("%s N=%lu mean=%.*f SD=%.*f P-P=%.*f trend=%.*f/h MAE=%.*f RMSE=%.*f\n",
-                  stage ? kStages[i] : (i == imu::StageCount ? "final-X" : "final-Y"),
+                  labels[i],
                   static_cast<unsigned long>(s.count), config::kDisplayDecimals, s.mean,
                   config::kDisplayDecimals, s.sd, config::kDisplayDecimals, s.peakToPeak,
                   config::kDisplayDecimals, s.drift, config::kDisplayDecimals, s.mae,
                   config::kDisplayDecimals, s.rmse);
   }
-  if (!data_.referenceStats[imu::Final].count) Serial.println("No ready reference samples");
+  if (!data_.referenceAxes[2].count) Serial.println("No ready reference samples");
 }
 
 void SerialConsole::poll() {
@@ -159,14 +155,15 @@ void SerialConsole::poll() {
     Serial.printf("Calibration %s\n", calibrationStatus(data_.calibrationState));
     lastCalibration_ = data_.calibrationState;
   }
-  if (data_.referenceState != lastReference_) {
-    Serial.printf("Reference %s\n", referenceStatus(data_.referenceState));
-    if (data_.referenceState == ReferenceState::Complete) reportReference();
-    lastReference_ = data_.referenceState;
+  if (data_.reference.state != lastReference_) {
+    Serial.printf("Reference %s\n", referenceStatus(data_.reference.state));
+    if (data_.reference.state == ReferenceState::Complete || data_.reference.state == ReferenceState::Stopped)
+      reportReference();
+    lastReference_ = data_.reference.state;
   }
   if (data_.commandTicket != lastCommand_) {
-    Serial.printf("Command %lu %s\n", static_cast<unsigned long>(data_.commandTicket),
-                  data_.commandOk ? "applied" : "rejected");
+    const auto& result = data_.commands[data_.commandTicket % Telemetry::kReceipts];
+    Serial.printf("Command %lu: %s\n", static_cast<unsigned long>(result.id), commandReason(result.reason));
     lastCommand_ = data_.commandTicket;
   }
   if (angles.alertAxes != lastAlert_) {

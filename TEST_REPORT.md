@@ -6,6 +6,8 @@
 
 Công thức (4) và (5) định nghĩa hai góc theo thành phần Ax và Ay của trọng lực. Quy ước mặc định của sketch dùng roll quanh X và pitch quanh Y như mã ban đầu của repo, với **atan2(Ay, Az)** và **atan2(−Ax, hypot(Ay, Az))**. Hai field X/Y của nhánh **Paper Small-angle** giữ đúng góc hướng trong bản thảo. Bản thảo ghép gyro cùng chỉ số trục trong (6) và (7) mà chưa mô tả một phép đổi trục tốc độ góc riêng.
 
+Nhánh mặc định chuyển tốc độ quay đã trừ bias **p, q, r** sang **roll̇ = p + tan(pitch) × (sin(roll) × q + cos(roll) × r)** và **pitcḣ = cos(roll) × q − sin(roll) × r**. Complementary dùng hai tốc độ này ở tư thế trước đó. Giới hạn tư thế vẫn nằm ngoài điểm kỳ dị Euler ở pitch ±90°. Tham chiếu tương đối dùng góc giữa hai vector trọng lực bằng atan2 của tích có hướng và tích vô hướng. X/Y tuyệt đối đi trực tiếp từ từng trục lọc.
+
 Công thức (8) ghi hai cách biểu diễn **ztc**. Biểu thức arccos dùng ba thành phần gia tốc đã hiệu chuẩn, còn biểu thức xấp xỉ dùng căn tổng bình phương của hai góc **sau complementary**. Văn bản xác định **ztc** là đầu vào Kalman nhưng chưa chỉ rõ nhánh đã dùng tại mỗi thí nghiệm. Firmware công bố cả các cách xử lý sau.
 
 | Nhánh | Đầu vào Kalman 1D |
@@ -16,12 +18,24 @@ Công thức (8) ghi hai cách biểu diễn **ztc**. Biểu thức arccos dùng
 
 Thử tổng hợp dưới đây cho thấy nhánh hình học và xấp xỉ gần bằng nhau quanh tư thế thẳng đứng. Với roll = pitch = 45°, mô hình hình học cho 60° và nhánh xấp xỉ của bài báo cho 54,08327°. Nhánh hình học được chọn mặc định để đọc góc đúng theo quy ước roll/pitch trên miền cho phép. Baseline đặt thủ công, điều kiện kiểm tra đứng yên, hiệu chuẩn gyro tại nhiệt độ bắt đầu phiên, DLPF, chính sách phục hồi và histogram jitter là lựa chọn triển khai. Median và bù nhiệt là thử nghiệm riêng. Các kết quả MAE/RMSE, thử ổn định 24 giờ và dữ liệu vận hành 66 giờ trong bản thảo thuộc phép đo của tác giả.
 
+## Audit và hồi quy
+
+| Hiện tượng | Nguyên nhân và phép tái hiện | Thay đổi và xác minh |
+|---|---|---|
+| Gyro Collecting kéo dài dù có frame hợp lệ | **SensorCalibration::update** xóa toàn bộ thống kê khi gặp một khung lỗi hoặc khoảng trống trên 30 ms. **MonitorRuntime::sample** cũng gọi reset khi bỏ slot. Chuỗi tổng hợp 2.100 khung với chín lần thiếu khung làm assertion hiệu chuẩn thất bại trên mã cũ. | Tiếp tục thu khi khoảng trống ngắn và tỷ lệ mất thấp, giữ giới hạn 2.000 mẫu và 120 giây. Phân biệt lỗi sensor, I²C, gap, motion, gravity, noise từng sensor và timeout. Kiểm thử bảo toàn mẫu tốt, từ chối chuyển động, mất mẫu kéo dài và hai loại nhiễu. |
+| Raw và standalone có số, Hybrid trống | **InclinationPipeline::update** yêu cầu bias đã xác nhận cho mọi nhánh hợp nhất. Giá trị kalman từ gia tốc có thể tính sớm hơn. | API công bố trạng thái từng nhánh. Kiểm thử nhánh độc lập trước hiệu chuẩn và đủ 10 mẫu hợp lệ sau hiệu chuẩn. Gyro bão hòa vẫn cho phép đọc X/Y/Z từ gia tốc hợp lệ. |
+| Median và temperature có nhiều ô trống, đổi Filter gây warm-up | **updateExperiments** chỉ chạy nhánh được chọn, rồi **update** reset bộ đệm khi stage đổi. Nhánh nhiệt chưa có mô hình trả về số trống. | Hai nhánh chạy song song khi đủ điều kiện. Kiểm thử chuyển stage liên tục, bù nhiệt trong miền hiệu chuẩn và hiển thị rõ khi thiếu mô hình. |
+| Góc bị lệch khi quay kết hợp | Tốc độ quay quanh các trục thân khác đạo hàm Euler khi roll/pitch khác 0. Một tốc độ gyro Z trên tư thế nghiêng có thể làm thay đổi cả roll và pitch. | **tilt::eulerRates** chuyển tốc độ thân sang đạo hàm Euler cho các nhánh hình học. Kiểm thử p/q/r ở tư thế nghiêng và giữ nhánh bài báo theo đúng công thức in. |
+| Dashboard báo Connected nhưng số trống, thời gian giống uptime, lệnh bị từ chối chung chung | **WebDashboard::snapshot** dùng một cờ valid chung. Giao diện đọc uptime và mất kết quả khi biên nhận lệnh kế tiếp ghi đè. Chín khung dropped trong ảnh có thể là quá trình khởi tạo sensor vì mã cũ đếm cả Starting. Ảnh chưa đủ để gán nguyên nhân trên thiết bị. | **/api/snapshot** gửi tuổi của frame hợp lệ, trạng thái và lý do từng stage. Chart ngắt tại gián đoạn và giữ lịch sử qua đổi bộ lọc. **/api/command** trả trạng thái thực theo ID và lý do. Kiểm thử JS với khung trùng, mất, phục hồi, số 0 hợp lệ và biên nhận thành công/thất bại. |
+| MAE/RMSE chỉ có ở Serial | Thống kê cũ thu Z của nhiều nhánh nhưng ghép X/Y từ Moving Average cố định. Chưa có cấu hình thời lượng và kết quả qua API. | **ReferenceCapture** dùng ba kênh cùng stage và cùng frame đạt điều kiện. Kiểm thử số học MAE 1,5°/3°/1° và RMSE √2,5/√10/√1,25 với lỗi tổng hợp. Kiểm tra sai tham chiếu, settle, stop, reset và NaN khi thiếu mẫu. |
+
 ## Kết quả trên máy tính
 
-- **arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all .** hoàn tất với Arduino CLI 1.6.0 và ESP32 Arduino Core 3.3.11. Firmware dùng 1.014.732/1.310.720 byte flash (77%) và 72.072/327.680 byte RAM tĩnh (21%). RAM còn lại trong báo cáo linker là 255.608 byte.
-- **python tests/run_tests.py** biên dịch và chạy 6 nhóm assertion bằng GCC C++17 với **-Wall -Wextra -Wpedantic -Werror**. Phạm vi gồm hình học và góc nhỏ, bộ lọc riêng lẻ, thống kê và bù nhiệt, hiệu chuẩn, chuỗi DSP và baseline, đối chứng cùng dữ liệu.
-- Đã chạy **--replay** trên CSV tổng hợp 150 khung với một lượt đọc lỗi. Tất cả nhánh đối chứng dùng cùng 131 khung đủ cửa sổ và được ghép với giá trị tham chiếu tổng hợp.
-- **node tests/test_dashboard.js** kiểm tra JavaScript nhúng với DOM và HTTP mô phỏng. Phạm vi gồm hiển thị snapshot, bỏ qua mẫu trùng, dừng và reset, giới hạn 480 điểm, lệnh baseline và trạng thái mất kết nối.
+- **arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all** hoàn tất với Arduino CLI 1.6.0 và ESP32 Arduino Core 3.3.11. Bản build kiểm tra dùng toàn bộ 36 tệp firmware giống cây nguồn chuẩn bị commit, loại cấu hình Wi-Fi cục bộ. Firmware dùng **1.031.176/1.310.720 byte flash (78%)** và **71.776/327.680 byte RAM tĩnh (21%)**.
+- **python tests/run_tests.py** biên dịch với GCC C++17, **-Wall -Wextra -Wpedantic -Werror**. Chạy 8 nhóm DSP/accuracy và kiểm thử driver với Wire mô phỏng cho AD0, data-ready, bão hòa, ngắt kết nối, phục hồi và đổi cấu hình DLPF.
+- Kiểm thử runtime dùng đồng hồ FreeRTOS mô phỏng, luân phiên 0–3 client đọc snapshot, gửi lệnh đổi chế độ và thử đổi DLPF giữa phiên đo. Xác nhận lịch giả lập 20 ms, biên nhận lệnh, hiệu chuẩn, ngắt kết nối và phục hồi. Mô phỏng này không đo chi phí Wi-Fi, jitter hoặc ưu tiên ngắt của ESP32.
+- **node tests/test_dashboard.js** kiểm tra JavaScript nhúng với DOM, Canvas và HTTP mô phỏng, gồm lịch sử tối đa 960 khung và kết quả Accuracy Test.
+- Chrome headless xác nhận dashboard không tràn ngang tại viewport 360, 430 và 1280 px. Hai viewport điện thoại dùng hai cột thẻ đo, còn desktop dùng năm cột.
 - Thư mục bổ trợ **MATLAB_MPU6050** mô tả các CSV đi kèm được tạo từ mô hình. Các bảng đó không cung cấp chuỗi 50 Hz gia tốc và gyro thô ghi đồng bộ trên phần cứng thật.
 
 ### So sánh cùng một đầu vào
@@ -62,4 +76,4 @@ Mỗi hàng dùng timestamp tăng, các trục đồng bộ và tốc độ gầ
 | Lỗi I²C | Kiểm tra AD0 ở hai địa chỉ, tháo và gắn lại cảm biến, theo dõi invalid và phục hồi. Đo ở 400 và 100 kHz |
 | Khởi động lại và baseline | Kiểm tra CRC và load hiệu chuẩn, hiệu chuẩn gyro mới và giữ góc tuyệt đối khi đặt baseline ở tư thế nghiêng. Thử dịch chuyển khác hướng nhưng cùng độ lớn Z |
 
-Chưa xác nhận UART kết nối ESP32 trong phiên kiểm thử. Các cổng COM hiện diện được Windows nhận dạng là Bluetooth modem. Chưa có kết quả đo trên ESP32/MPU6050 cho các mục trong bảng.
+Windows nhận diện USB-SERIAL CH340 ở COM6, nhưng cổng từ chối mở khi kiểm tra thụ động. Chưa xác nhận bo đích hoặc nạp firmware mới. Số liệu trên máy tính chưa xác lập độ chính xác vật lý, jitter, deadline hoặc ảnh hưởng khi có 0–3 client Wi-Fi. Mô phỏng HTTP/Canvas chỉ kiểm tra phép hiển thị và xử lý API ở phía trình duyệt.

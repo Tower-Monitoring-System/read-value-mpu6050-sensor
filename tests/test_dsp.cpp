@@ -1,4 +1,5 @@
 #include "InclinationPipeline/InclinationPipeline.h"
+#include "MonitorRuntime/ReferenceCapture.h"
 #include "TiltCalculator/TiltCalculator.h"
 
 #include <cassert>
@@ -48,6 +49,9 @@ void geometry() {
   assert(std::isnan(tilt::fromGravity({0, 0, 0}).tilt));
   assert(std::isnan(tilt::fromGravity({-1, 0, 0}).roll));
   near(tilt::fromAxes(0.001f, 0).tilt, 0.001, 1e-7);
+  const auto rates = tilt::eulerRates(30, 40, {0, 0, 10});
+  near(rates.x, 7.2668, 0.0002);
+  near(rates.y, -5);
   const Angles paper = tilt::paperAxes(tilt::gravityVector({22, 33, NAN}));
   near(paper.roll, -33);
   near(paper.pitch, asin(sin(22 / 57.295779513) * cos(33 / 57.295779513)) * 57.295779513, 2e-5);
@@ -140,6 +144,7 @@ void calibration() {
     c.update(sample(i, 24 + motion, 16, bias));
   }
   assert(c.collected() == 0);
+  assert(c.diagnostics().last == CalibrationIssue::AccelNoise);
   for (unsigned i = 101; i < 101 + config::kCalibrationSamples; ++i) {
     const bool done = c.update(sample(i, 24, 16, bias));
     assert(done == (i == 100 + config::kCalibrationSamples));
@@ -158,15 +163,31 @@ void calibration() {
   assert(rebooted.load(saved) && rebooted.data().accelConfirmed && !rebooted.data().gyroConfirmed);
   rebooted.start(10000);
   rebooted.update(sample(1));
-  rebooted.update(sample(3)); // A missing slot restarts the consecutive count.
-  assert(rebooted.collected() == 1);
+  rebooted.update(sample(3));
+  assert(rebooted.collected() == 2);
   Sample invalid = sample(4);
   invalid.status = SampleStatus::I2cError;
   rebooted.update(invalid);
-  assert(rebooted.collected() == 0);
+  assert(rebooted.collected() == 2);
   invalid.timeUs = 10000 + config::kCalibrationTimeoutUs;
   rebooted.update(invalid);
   assert(rebooted.state() == CalibrationState::Timeout);
+  assert(rebooted.diagnostics().last == CalibrationIssue::I2c);
+  assert(rebooted.diagnostics().events[unsigned(CalibrationIssue::Timeout)] == 1);
+
+  rebooted.start(0);
+  rebooted.update(sample(1, 0, 0, {8, 0, 0}));
+  assert(rebooted.diagnostics().last == CalibrationIssue::Motion && rebooted.collected() == 0);
+  auto gravity = sample(2);
+  gravity.accelerationG.z = 0.6f;
+  rebooted.update(gravity);
+  assert(rebooted.diagnostics().last == CalibrationIssue::Gravity);
+  for (unsigned i = 3; i < 53; ++i)
+    rebooted.update(sample(i, 0, 0, {i % 2 ? 0.3f : -0.3f, 0, 0}));
+  assert(rebooted.diagnostics().last == CalibrationIssue::GyroNoise && rebooted.collected() == 0);
+  rebooted.update(sample(53));
+  rebooted.update(sample(70), 16);
+  assert(rebooted.collected() == 1);
 }
 
 void pipelineValidityAndBaseline() {
@@ -174,6 +195,9 @@ void pipelineValidityAndBaseline() {
   CalibrationData c;
   auto frame = p.update(sample(1, 8, 0, {5, 0, 0}), c);
   assert(std::isnan(frame.stages[Complementary].roll));
+  assert(frame.states[Complementary] == StageState::WaitingForGyro);
+  assert(frame.states[TemperatureHybrid] == StageState::ModelUnavailable);
+  assert(frame.states[Raw] == StageState::Ready && frame.states[StandaloneKalman] == StageState::Ready);
   near(frame.stages[Calibrated].roll, 8);
   c.gyroConfirmed = true;
   for (unsigned i = 2; i <= 11; ++i) {
@@ -211,6 +235,11 @@ void pipelineValidityAndBaseline() {
   assert(frame.dynamic && frame.gyroPrediction && !frame.ready && !frame.alertReady);
   frame = p.update(sample(612, 100, 0), c);
   assert(frame.unsuitablePose && std::isnan(frame.stages[Final].tilt));
+  auto clipped = sample(613, 0, 0, {250, 0, 0});
+  clipped.status = SampleStatus::GyroSaturated;
+  frame = p.update(clipped, c);
+  assert(frame.states[Raw] == StageState::Ready && frame.states[StandaloneKalman] == StageState::Ready);
+  assert(frame.states[Complementary] == StageState::InvalidGyro);
 
   FilterSettings settings;
   settings.alpha = 0.95f;
@@ -222,6 +251,75 @@ void pipelineValidityAndBaseline() {
   assert(!p.configure(settings));
 }
 
+void intermittentCalibrationAndConcurrentStages() {
+  SensorCalibration calibration;
+  calibration.start(0);
+  for (unsigned i = 1; i <= 2100; ++i) {
+    auto s = sample(i, -1.111f, -1.187f, {0.15f, -0.23f, 0.01f});
+    if (i % 217 == 0) s.status = SampleStatus::NotReady;
+    calibration.update(s);
+  }
+  assert(calibration.data().gyroConfirmed);
+  near(calibration.data().gyroBiasDps.y, -0.23);
+  InclinationPipeline pipeline;
+  InclinationFrame frame;
+  for (unsigned i = 2101; i <= 2120; ++i)
+    frame = pipeline.update(sample(i, 1, 0), calibration.data(), i % 2 ? Final : Raw);
+  assert(frame.ready && isfinite(frame.stages[MedianHybrid].tilt));
+  assert(calibration.diagnostics().events[unsigned(CalibrationIssue::Gap)] == 9);
+  auto bad = sample(2121);
+  bad.status = SampleStatus::Offline;
+  frame = pipeline.update(bad, calibration.data());
+  assert(!frame.ready && !stageHasData(frame.states[Raw]));
+  for (unsigned i = 2300; i < 2310; ++i) frame = pipeline.update(sample(i, 8), calibration.data());
+  assert(frame.ready && calibration.data().gyroConfirmed);
+}
+
+void referenceCapture() {
+  monitor::ReferenceCapture test;
+  monitor::ReferenceRecord settings;
+  settings.stage = Hybrid;
+  settings.settings = {{1, 2, 9}, 30, false};
+  assert(!test.start(settings, 0));
+  settings.settings.totalInferred = true;
+  assert(test.start(settings, 1000000));
+  assert(!test.reset() && !test.start(settings, 1100000));
+  InclinationFrame f;
+  const float z = tilt::fromAxes(1, 2).tilt;
+  f.stages[Hybrid] = {2, 4, z + 0.5f};
+  f.states[Hybrid] = StageState::Ready;
+  test.update(f, 5999999);
+  assert(!test.axis(0).count);
+  test.update(f, 6000000);
+  f.stages[Hybrid] = {-1, -2, z + 1.5f};
+  test.update(f, 6020000);
+  f.states[Hybrid] = StageState::WarmingUp;
+  test.update(f, 6040000);
+  f.states[Hybrid] = StageState::Ready;
+  f.dynamic = true;
+  test.update(f, 6060000);
+  assert(test.axis(0).count == 2 && test.record().observed == 4);
+  near(test.axis(0).mae, 1.5);
+  near(test.axis(0).rmse, sqrt(2.5));
+  near(test.axis(1).mae, 3);
+  near(test.axis(1).rmse, sqrt(10.0));
+  near(test.axis(2).mae, 1);
+  near(test.axis(2).rmse, sqrt(1.25));
+  near(test.axis(2).peakToPeak, 1);
+  test.update(f, 36000000);
+  assert(test.record().state == monitor::ReferenceState::Complete && test.axis(2).count == 2);
+  assert(test.reset() && std::isnan(test.axis(2).mae));
+  settings.stage = PaperApproximation;
+  settings.settings = {{1, 2, z}, 60, false};
+  assert(test.start(settings, 37000000));
+  f.dynamic = false;
+  f.stages[PaperApproximation] = tilt::paperAxes(tilt::gravityVector({1, 2, z}));
+  f.states[PaperApproximation] = StageState::Ready;
+  test.update(f, 42000000);
+  near(test.axis(0).mae, 0);
+  near(test.axis(1).mae, 0);
+  assert(test.stop(42100000) && test.record().endUs == 42100000 && test.axis(0).count == 1);
+}
 void comparison() {
   constexpr const char* labels[] = {"Raw", "Calibrated", "Complementary", "Standalone",
                                     "Hybrid", "MovingAverage", "PaperApprox", "Median", "Temperature"};
@@ -341,8 +439,10 @@ int main(int argc, char** argv) {
   individualFilters();
   statsAndTemperature();
   calibration();
+  intermittentCalibrationAndConcurrentStages();
+  referenceCapture();
   pipelineValidityAndBaseline();
   comparison();
   if (argc == 2) replay(argv[1]);
-  std::puts("6 DSP test groups passed");
+  std::puts("8 DSP and accuracy test groups passed");
 }

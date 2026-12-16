@@ -27,6 +27,17 @@ Vec3 gravityVector(Angles angles) {
   return {-sinf(pitch), sinf(roll) * cosf(pitch), cosf(roll) * cosf(pitch)};
 }
 
+Vec3 eulerRates(float roll, float pitch, Vec3 rate) {
+  const float phi = roll / kDegreesPerRadian, theta = pitch / kDegreesPerRadian;
+  const float cosine = cosf(theta);
+  if (!finite(rate) || !isfinite(phi) || !isfinite(cosine) || fabsf(cosine) < 1e-4f)
+    return {NAN, NAN, NAN};
+  const float s = sinf(phi), c = cosf(phi);
+  const float transverse = s * rate.y + c * rate.z;
+  return {rate.x + sinf(theta) / cosine * transverse,
+          c * rate.y - s * rate.z, transverse / cosine};
+}
+
 Angles fromAxes(float roll, float pitch) {
   const Vec3 g = gravityVector({roll, pitch, NAN});
   return {roll, pitch, atan2f(hypotf(g.x, g.y), g.z) * kDegreesPerRadian};

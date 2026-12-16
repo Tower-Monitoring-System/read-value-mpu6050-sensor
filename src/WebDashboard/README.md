@@ -1,5 +1,7 @@
 # WebDashboard
 
-**WebDashboard** phục vụ HTML, CSS và JavaScript nhúng, giao diện responsive với biểu đồ Canvas. **GET /api/snapshot** đọc snapshot mới nhất, đánh dấu hết hạn sau 400 ms và mã hóa dữ liệu không hợp lệ thành JSON null. **POST /api/control** chuyển lệnh sang runtime qua queue và trả ticket.
+**WebDashboard** phục vụ HTML, CSS và JavaScript nhúng. **GET /api/snapshot** đánh dấu snapshot hết hạn sau 400 ms. Từng phần tử **stages** có ID, tên, X/Y/Z trong **value**, timestamp, sample count, valid, state, reason và continuity để ngắt đồ thị qua gián đoạn. Giá trị không hợp lệ là JSON null.
 
-Trình duyệt poll khoảng 8 Hz và giữ tối đa 480 điểm trong RAM. Lệnh dừng hoặc reset chart chỉ tác động dữ liệu của tab. Lựa chọn chế độ đổi stage hiển thị. Thay đổi DLPF cấu hình lại phần cứng. Nhánh cảnh báo dùng pipeline mặc định.
+**POST /api/control** trả 202 cùng ID khi đã vào queue. **GET /api/command?id=…** cho biết đang chờ, đã áp dụng, bị từ chối hoặc hết hạn. Kết quả có lý do và trạng thái cập nhật. Firmware giữ 16 biên nhận gần nhất.
+
+Trình duyệt poll khoảng 8 Hz và giữ tối đa 960 khung cho mọi stage. Dừng hoặc xóa chart chỉ tác động tab hiện tại. Accuracy Test hiển thị số mẫu hợp lệ và các chỉ số trên một stage cố định, giữ kết quả đủ metadata để tải JSON sau khi hoàn tất.

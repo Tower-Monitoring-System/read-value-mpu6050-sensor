@@ -114,9 +114,10 @@ SampleStatus MPU6050Driver::acquire(Sample& sample) {
   sample.accelerationG = {v[0] / 16384.0f, v[1] / 16384.0f, v[2] / 16384.0f};
   sample.temperatureC = v[3] / 340.0f + 36.53f;
   sample.gyroDps = {v[4] / 131.0f, v[5] / 131.0f, v[6] / 131.0f};
-  for (size_t i = 0; i < 7; ++i) {
-    if (i != 3 && (v[i] <= -32760 || v[i] >= 32760)) return SampleStatus::Saturated;
-  }
+  for (size_t i = 0; i < 3; ++i)
+    if (v[i] <= -32760 || v[i] >= 32760) return SampleStatus::Saturated;
+  for (size_t i = 4; i < 7; ++i)
+    if (v[i] <= -32760 || v[i] >= 32760) return SampleStatus::GyroSaturated;
   return SampleStatus::Valid;
 }
 
@@ -157,7 +158,7 @@ Sample MPU6050Driver::read(int64_t nowUs, uint32_t sequence) {
     case State::VerifyData:
     case State::Run:
       sample.status = acquire(sample);
-      if (sample.status == SampleStatus::Valid || sample.status == SampleStatus::Saturated) {
+      if (hasAcceleration(sample.status) || sample.status == SampleStatus::Saturated) {
         state_ = State::Run;
         connected_ = true;
         consecutiveFailures_ = 0;

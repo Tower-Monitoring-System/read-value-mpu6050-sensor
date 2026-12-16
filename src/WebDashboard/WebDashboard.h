@@ -13,6 +13,7 @@ class WebDashboard {
  private:
   void snapshot();
   void control();
+  void commandReceipt();
   MonitorRuntime& runtime_;
   WebServer server_{80};
   Telemetry data_;

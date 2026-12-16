@@ -15,6 +15,15 @@ enum Stage : uint8_t {
   PaperApproximation, MedianHybrid, TemperatureHybrid, StageCount
 };
 
+enum class StageState : uint8_t {
+  SensorUnavailable, InvalidAcceleration, WaitingForGyro, InvalidGyro, Dynamic, Pose,
+  Gap, WarmingUp, ModelUnavailable, TemperatureOutOfRange, Ready, Prediction, Partial
+};
+
+inline bool stageHasData(StageState state) {
+  return state == StageState::Ready || state == StageState::Prediction || state == StageState::Partial;
+}
+
 struct FilterSettings {
   float alpha = config::kComplementaryAlpha;
   float q = config::kKalmanQ, r = config::kKalmanR;
@@ -24,6 +33,7 @@ struct FilterSettings {
 
 struct InclinationFrame {
   Angles stages[StageCount];
+  StageState states[StageCount]{};
   Angles relative;
   bool gap = false, dynamic = false, unsuitablePose = false, gyroPrediction = false;
   bool ready = false, alertReady = false, baselineSet = false, temperatureApplied = false;
@@ -52,14 +62,13 @@ class InclinationPipeline {
   TemperatureCompensation temperature_;
   Angles baselineAngles_;
   Vec3 baselineGravity_;
-  int64_t lastUs_ = 0, lastStationaryUs_ = 0, lastExperimentalUs_ = 0;
+  int64_t lastUs_ = 0, lastStationaryUs_ = 0;
   uint32_t lastSequence_ = 0;
   bool haveSample_ = false, baselineSet_ = false;
-  Stage lastExperiment_ = Final;
 
   void resetWindows();
   void resetExperiments();
-  void updateExperiments(Stage stage, float dt, float periods, Vec3 a, Vec3 gyro,
+  void updateExperiments(float dt, float periods, Vec3 a, Vec3 gyro,
                          float temperatureC, float gyroBiasTemperatureC, InclinationFrame& frame);
 };
 
