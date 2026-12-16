@@ -55,7 +55,6 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere}.testSummary{margin:8px 0}.t
 </head>
 <body>
 <header><div class="head">
-<h1>MPU6050 Monitor</h1>
 <div class="meta"><span id="status">Connecting</span><strong id="state">Waiting for data</strong>
 <span id="calibration">Gyro —</span><span id="rate">50 Hz target</span><span id="time">Last valid frame —</span></div>
 </div></header>
