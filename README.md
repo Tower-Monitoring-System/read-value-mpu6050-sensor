@@ -28,6 +28,7 @@ The manuscript reports Q = 0.001, R = 0.03 and N = 10. Other initial settings ar
 
 # Project Structure
 
+```
 read-value-mpu6050-sensor/
 ├── src/
 │   ├── ComplementaryFilter/
@@ -69,3 +70,4 @@ read-value-mpu6050-sensor/
 │   └── Config.h
 ├── read-value-mpu6050-sensor.ino
 └── README.md
+```
