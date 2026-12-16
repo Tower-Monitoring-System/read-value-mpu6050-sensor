@@ -1,5 +1,6 @@
 #pragma once
 #include "MonitorRuntime.h"
+#include "../WiFiManager/WiFiManager.h"
 
 namespace monitor {
 
@@ -11,10 +12,14 @@ class SerialConsole {
 
  private:
   void parse();
+  bool parseWifi();
   void reportReference();
   MonitorRuntime& runtime_;
   Telemetry data_;
   char line_[180]{};
+  enum class WifiInput : uint8_t { Idle, Ssid, Password };
+  WifiInput wifiInput_ = WifiInput::Idle;
+  char wifiSsid_[kApSsidMaxBytes + 1]{};
   size_t length_ = 0;
   bool overflow_ = false, development_ = config::kDevelopmentSerial;
   int64_t lastPrintUs_ = 0;

@@ -20,10 +20,47 @@ void help() {
 
 void SerialConsole::begin() {
   Serial.println("MPU6050 Inclination Monitor | ESP32 | 50 Hz");
+  Serial.println("Send WIFI to set the access point name and password (newline enabled)");
   if (development_) help();
 }
 
+bool SerialConsole::parseWifi() {
+  if (wifiInput_ != WifiInput::Idle && !strcmp(line_, "/cancel")) {
+    wifiInput_ = WifiInput::Idle;
+    Serial.println("Wi-Fi setup cancelled");
+  } else if (wifiInput_ == WifiInput::Ssid) {
+    if (!validApSsid(line_)) {
+      Serial.println("Invalid SSID. Enter a name of 1 to 32 bytes:");
+      return true;
+    }
+    memcpy(wifiSsid_, line_, length_ + 1);
+    wifiInput_ = WifiInput::Password;
+    Serial.println("Enter the new WPA2 password (8 to 63 printable ASCII characters):");
+  } else if (wifiInput_ == WifiInput::Password) {
+    if (!validApPassword(line_)) {
+      Serial.println("Invalid password. Enter 8 to 63 printable ASCII characters or /cancel:");
+      return true;
+    }
+    if (saveAccessPoint(wifiSsid_, line_)) {
+      wifiInput_ = WifiInput::Idle;
+      Serial.println("Wi-Fi settings saved. Press EN/RESET to apply.");
+    } else {
+      Serial.println("Could not save Wi-Fi settings. Re-enter the password to retry or /cancel.");
+    }
+  } else if (!strcmp(line_, "WIFI")) {
+    wifiInput_ = WifiInput::Ssid;
+    Serial.println("Enter the new SSID (1 to 32 bytes) or /cancel:");
+  } else if (!strcmp(line_, "WIFI RESET")) {
+    Serial.println(clearAccessPoint() ? "Saved Wi-Fi settings cleared. Press EN/RESET to apply."
+                                      : "Could not clear saved Wi-Fi settings.");
+  } else {
+    return false;
+  }
+  return true;
+}
+
 void SerialConsole::parse() {
+  if (parseWifi()) return;
   Command c{};
   float roll = 0, pitch = 0;
   int setting = 0, window = 0;
@@ -103,13 +140,14 @@ void SerialConsole::poll() {
       line_[length_] = '\0';
       if (overflow_) Serial.println("Command too long");
       else if (length_) parse();
+      memset(line_, 0, length_);
       length_ = 0;
       overflow_ = false;
-    } else if (length_ < sizeof(line_) - 1 && !overflow_) line_[length_++] = ch;
+    } else if (ch != '\0' && length_ < sizeof(line_) - 1 && !overflow_) line_[length_++] = ch;
     else overflow_ = true;
   }
 
-  if (!runtime_.snapshot(data_)) return;
+  if (wifiInput_ != WifiInput::Idle || !runtime_.snapshot(data_)) return;
   const auto& sample = data_.sample;
   const auto& angles = data_.angles;
   if (sample.status != lastSensor_) {

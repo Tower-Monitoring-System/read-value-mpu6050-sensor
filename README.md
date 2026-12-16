@@ -22,7 +22,9 @@ arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all .
 arduino-cli upload --fqbn esp32:esp32:esp32 -p COMx .
 ~~~
 
-Mở Serial Monitor ở **115200 baud**. Kết nối Wi-Fi **MPU6050-Monitor** bằng mật khẩu ngẫu nhiên được in ra mỗi lần boot và mở [dashboard ESP32 tại 192.168.4.1](http://192.168.4.1/). Có thể đặt mật khẩu WPA2 cố định trong cấu hình của bản build triển khai. Dashboard gửi snapshot khoảng 8 Hz và lưu tối đa 480 điểm trong mỗi tab.
+Mở Serial Monitor ở **115200 baud**, chọn **Newline**, rồi gửi **WIFI**. ESP32 sẽ hỏi tên mạng (SSID) và mật khẩu WPA2, mỗi mục một dòng. SSID dài 1–32 byte. Mật khẩu dài 8–63 ký tự ASCII in được. Khi thiết bị báo đã lưu, nhấn **EN/RESET** để áp dụng. Kết nối vào mạng vừa đặt rồi mở [dashboard ESP32 tại 192.168.4.1](http://192.168.4.1/).
+
+ESP32 lưu cặp SSID và mật khẩu trong NVS qua các lần khởi động. Gửi **/cancel** để hủy lúc đang nhập, hoặc **WIFI RESET** rồi khởi động lại để trở về cài đặt trong **src/Config.h**. Mặc định SSID là **MPU6050-Monitor**. Nếu mật khẩu trong Config để trống, mật khẩu ngẫu nhiên được in qua Serial mỗi lần boot. Dashboard gửi snapshot khoảng 8 Hz và lưu tối đa 480 điểm trong mỗi tab.
 
 ## Đo góc và hiệu chuẩn
 

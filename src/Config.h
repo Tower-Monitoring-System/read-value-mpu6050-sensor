@@ -32,14 +32,15 @@ constexpr bool kDevelopmentSerial = false;
 constexpr unsigned kDisplayDecimals = 3;
 constexpr unsigned kPollIntervalMs = 125;
 constexpr char kApSsid[] = "MPU6050-Monitor";
-constexpr char kApPassword[] = ""; // Empty generates a unique passphrase on every boot.
+constexpr char kApPassword[] = "nguyenhien"; // Empty generates a unique passphrase on every boot.
 constexpr uint8_t kApAddress[4] = {192, 168, 4, 1};
 constexpr uint8_t kApChannel = 1, kApMaxClients = 3;
 
 static_assert(kSampleIntervalUs > 0 && kMovingAverageSize > 0, "Invalid sample configuration");
 static_assert(kDlpf >= 1 && kDlpf <= 6, "Choose an enabled MPU6050 DLPF setting");
 static_assert(kDisplayDecimals <= 6, "Display precision exceeds telemetry precision");
-static_assert(sizeof(kApPassword) == 1 || (sizeof(kApPassword) >= 13 && sizeof(kApPassword) <= 64),
-              "Invalid AP passphrase length");
+static_assert(sizeof(kApSsid) >= 2 && sizeof(kApSsid) <= 33, "AP SSID must be 1 to 32 bytes");
+static_assert(sizeof(kApPassword) == 1 || (sizeof(kApPassword) >= 9 && sizeof(kApPassword) <= 64),
+              "AP password must be empty or 8 to 63 printable ASCII characters");
 
 } // namespace config
