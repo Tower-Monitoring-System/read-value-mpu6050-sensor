@@ -58,7 +58,7 @@ void MonitorRuntime::run() {
       live_.commandTicket = command.ticket;
       live_.commands[command.ticket % Telemetry::kReceipts] = {
           command.ticket, reason, live_.stage, live_.dlpf, live_.calibrationState,
-          live_.reference.state, live_.angles.baselineSet};
+          live_.reference.state, live_.angles.baselineSet, live_.angles.baselineCapture.state};
     }
     const int64_t finishedUs = esp_timer_get_time();
     live_.executionUs = uint32_t(finishedUs - startedUs);
@@ -114,25 +114,32 @@ void MonitorRuntime::clearStatistics() {
 CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
   using Reason = CommandReason;
   const bool testing = capture_.active();
+  const bool takingBaseline = pipeline_.baselineProgress().active();
   switch (c.action) {
     case Action::Baseline:
     case Action::BaselineAccel: {
+      if (testing) return Reason::ReferenceActive;
+      if (takingBaseline) return Reason::BaselineActive;
+      if (calibration_.active()) return Reason::CalibrationActive;
       if (!driver_.connected()) return Reason::SensorUnavailable;
       if (nowUs - live_.sample.timeUs > 3 * config::kSampleIntervalUs / 2 ||
           !imu::hasAcceleration(live_.sample.status)) return Reason::BaselineUnavailable;
-      if (!live_.angles.stable) return Reason::BaselineMoving;
       if (!live_.gyroConfirmed && c.action != Action::BaselineAccel) return Reason::BaselineConfirmation;
       const bool fallback = c.action == Action::BaselineAccel;
       const imu::Stage source = fallback && !imu::accelerometerOnly(live_.stage) ? imu::Calibrated : live_.stage;
-      if (!pipeline_.setBaseline(live_.angles, source, fallback)) return Reason::BaselineUnavailable;
-      return Reason::Applied;
+      if (!pipeline_.startBaseline(live_.angles, nowUs, source, fallback)) return Reason::BaselineUnavailable;
+      return Reason::BaselineStarted;
     }
     case Action::ClearBaseline:
+      if (testing) return Reason::ReferenceActive;
       pipeline_.clearBaseline();
       return Reason::Applied;
+    case Action::CancelBaseline:
+      return pipeline_.cancelBaseline() ? Reason::Applied : Reason::BaselineInactive;
     case Action::Calibrate:
     case Action::CalibrateLevel:
       if (testing) return Reason::ReferenceActive;
+      if (takingBaseline) return Reason::BaselineActive;
       if (calibration_.active()) return Reason::CalibrationActive;
       if (c.action == Action::CalibrateLevel) {
         const imu::tilt::Mounting mounting{config::kMountingX, config::kMountingY, config::kMountingZ};
@@ -153,22 +160,26 @@ CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
       if (c.argument > 6) return Reason::InvalidSetting;
       if (driver_.dlpf() == c.argument) return Reason::Applied;
       if (testing) return Reason::ReferenceActive;
+      if (takingBaseline) return Reason::BaselineActive;
       if (calibration_.active()) return Reason::CalibrationActive;
       driver_.reconfigure(c.argument);
+      pipeline_.clearBaseline();
       pipeline_.reset();
       clearStageStatistics();
       return Reason::Applied;
     case Action::Reconnect:
       if (testing) return Reason::ReferenceActive;
+      if (takingBaseline) return Reason::BaselineActive;
       driver_.reconfigure(driver_.dlpf());
       if (calibration_.active()) calibration_.interrupt();
       pipeline_.reset();
       return Reason::Applied;
     case Action::SaveAccel: {
       if (testing) return Reason::ReferenceActive;
+      if (takingBaseline) return Reason::BaselineActive;
       if (calibration_.active()) return Reason::CalibrationActive;
       if (!calibration_.setAccelerometer(c.accel)) return Reason::InvalidSetting;
-      pipeline_.clearBaseline();
+      pipeline_.clearBaseline(imu::kAllStages & ~imu::stageBit(imu::Raw));
       pipeline_.reset();
       clearStageStatistics();
       const auto stored = calibration_.forStorage();
@@ -180,6 +191,7 @@ CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
       return Reason::Applied;
     case Action::StartReference: {
       if (testing) return Reason::ReferenceActive;
+      if (takingBaseline) return Reason::BaselineActive;
       if (calibration_.active()) return Reason::CalibrationActive;
       if (!driver_.connected()) return Reason::SensorUnavailable;
       if (live_.angles.states[live_.stage] != imu::StageState::Ready ||
@@ -191,6 +203,9 @@ CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
       record.calibration = calibration_.state();
       record.accelConfirmed = calibration_.data().accelConfirmed;
       record.gyroConfirmed = calibration_.data().gyroConfirmed;
+      record.baseline = pipeline_.baseline();
+      if (resolveAccuracyMode(c.reference.mode, record.baseline) == AccuracyMode::Relative &&
+          !record.baseline.has(record.stage)) return Reason::ReferenceBaselineUnavailable;
       return capture_.start(record, nowUs) ? Reason::Applied : Reason::InvalidReference;
     }
     case Action::CancelReference:
@@ -199,6 +214,7 @@ CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
       return capture_.reset() ? Reason::Applied : Reason::ReferenceActive;
     case Action::FilterParameters:
       if (testing) return Reason::ReferenceActive;
+      if (takingBaseline) return Reason::BaselineActive;
       if (calibration_.active()) return Reason::CalibrationActive;
       if (!pipeline_.configure(c.filters)) return Reason::InvalidSetting;
       clearStageStatistics();
@@ -254,10 +270,11 @@ void MonitorRuntime::sample(int64_t nowUs, uint32_t skipped) {
     const auto stored = calibration_.forStorage();
     xQueueOverwrite(storageQueue_, &stored);
     if (calibration_.levelling()) {
-      pipeline_.clearBaseline();
+      pipeline_.clearBaseline(imu::kAllStages & ~imu::stageBit(imu::Raw));
       pipeline_.reset();
       clearStageStatistics();
     } else {
+      pipeline_.clearBaseline(imu::kAllStages & ~imu::kAccelStages);
       pipeline_.resetFusion();
     }
   }
@@ -348,6 +365,18 @@ const char* referenceStatus(ReferenceState state) {
   return "Invalid";
 }
 
+const char* baselineStatus(imu::BaselineState state) {
+  switch (state) {
+    case imu::BaselineState::Idle: return "Idle";
+    case imu::BaselineState::WaitingStable: return "Waiting for stable samples";
+    case imu::BaselineState::Collecting: return "Collecting";
+    case imu::BaselineState::Complete: return "Complete";
+    case imu::BaselineState::Timeout: return "Timeout";
+    case imu::BaselineState::Cancelled: return "Cancelled";
+  }
+  return "Invalid";
+}
+
 const char* calibrationIssue(imu::CalibrationIssue issue) {
   static constexpr const char* labels[] = {"None", "Sensor offline", "I2C read failure", "Sample gap",
     "Motion detected", "Invalid gravity norm", "Accelerometer noise exceeded", "Gyroscope noise exceeded",
@@ -366,9 +395,11 @@ const char* stageStatus(imu::StageState state) {
 const char* commandReason(CommandReason reason) {
   static constexpr const char* labels[] = {"Applied", "Stop the accuracy test first",
     "Gyro calibration is active", "Gyro calibration is not active", "Connect the MPU6050 first",
-    "Wait for a fresh measurement from the selected filter", "Hold the sensor still before setting baseline",
-    "Confirm the accelerometer-only baseline first", "Wait for a ready measurement from the selected filter",
-    "Invalid setting", "Reference values are invalid or inconsistent", "Accuracy test is not active"};
+    "Wait for a fresh measurement from the selected filter", "Confirm the accelerometer-only baseline first",
+    "Wait for a ready measurement from the selected filter", "Invalid setting",
+    "Reference values are invalid or inconsistent", "Accuracy test is not active",
+    "Wait for the baseline capture or cancel it", "Baseline capture is not active",
+    "Baseline capture started", "Relative accuracy requires a baseline for the selected filter"};
   return labels[static_cast<unsigned>(reason)];
 }
 

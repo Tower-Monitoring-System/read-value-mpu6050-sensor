@@ -12,13 +12,19 @@ struct StatsView {
 StatsView statisticsView(const imu::SignalStatistics& stats);
 
 enum class ReferenceState : uint8_t { Idle, Settling, Recording, Complete, Stopped };
+enum class AccuracyMode : uint8_t { Auto, Absolute, Relative };
 constexpr int64_t kReferenceSettleUs = 5000000;
+const char* accuracyModeName(AccuracyMode mode);
+bool parseAccuracyMode(const char* text, AccuracyMode& mode);
+AccuracyMode resolveAccuracyMode(AccuracyMode requested, const imu::Baseline& baseline);
 
 struct ReferenceSettings {
   imu::Angles angles;
   unsigned seconds = 60;
   bool totalInferred = true;
   bool withReference = true;
+  AccuracyMode mode = AccuracyMode::Auto;
+  imu::Angles independentOrigin{};
 };
 
 struct ReferenceRecord {
@@ -30,9 +36,9 @@ struct ReferenceRecord {
   bool accelConfirmed = false, gyroConfirmed = false;
   int64_t startUs = 0, recordFromUs = 0, endUs = 0;
   uint32_t observed = 0;
+  imu::Baseline baseline;
+  imu::StageMask stages = 0;
 };
-
-bool validateReference(ReferenceSettings& settings);
 
 class ReferenceCapture {
  public:
@@ -47,6 +53,7 @@ class ReferenceCapture {
 
  private:
   ReferenceRecord record_;
+  int64_t lastObservedUs_ = 0;
   imu::SignalStatistics axes_[imu::StageCount][3];
 };
 

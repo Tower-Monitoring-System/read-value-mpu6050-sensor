@@ -42,9 +42,10 @@ async function main() {
   const requests = [], downloads = [];
   let rejectNext = false, allowFallback = false;
   element('setBase').dataset = {action:'baseline'};
+  element('clearBase').dataset = {action:'clear'};
   const context = vm.createContext({
     document:{getElementById:element,createElement:() => new Element(),
-      querySelectorAll:selector => selector === '[data-action]' ? [element('setBase')] : []},
+      querySelectorAll:selector => selector === '[data-action]' ? [element('setBase'),element('clearBase')] : []},
     window:{devicePixelRatio:1,addEventListener:() => {},confirm:() => allowFallback},
     performance:{now:() => 1000},
     setTimeout:() => 0,
@@ -66,13 +67,14 @@ async function main() {
   await new Promise(resolve => setImmediate(resolve));
   context.frame = {
     status:'Connected',seq:10,timeUs:1000000,nominalHz:50,actualHz:49.5,validAgeMs:20,
-    displayDecimals:3,pollMs:125,mode:6,dlpf:4,baseline:true,baselineAvailable:true,baselineSource:'Hybrid final',
+    displayDecimals:3,pollMs:125,mode:6,dlpf:4,baseline:true,baselineSelected:true,
+    baselineCapture:{state:'Complete',active:false,accepted:250,target:250},baselineAvailable:true,baselineSource:'Hybrid final',
     accuracyAvailable:true,progress:[2000,2000],
     alertAxes:5,temperature:27.4,relative:[0.31,0,0.31],
     stages:Array.from({length:7},() => ({valid:true,state:'Ready',reason:'Ready',value:[1.23,0,1.235],count:10,continuity:0})),
     calibration:'Complete',calibrating:false,accelConfirmed:true,bias:[0.1,-0.1,0.1],
     calibrationIssue:'None',calibrationCounts:Array(11).fill(0),
-    accuracy:{status:'Idle',stage:5,reference:[null,null,null],metrics:Array.from({length:3},() => Array(4).fill(null))},
+    accuracy:{status:'Idle',defaultMode:'relative',stage:5,reference:[null,null,null],metrics:Array.from({length:3},() => Array(4).fill(null))},
     stats:{n:10, angles:[1.23,.01,1.23,1.21,1.25,.04,.01], periodUs:[20000,20000,20000],
       jitterUs:[0,0,99,99],timingUs:[200,400,230,430],counts:[0,0,0,90,90],
       resources:[50000,4000,400000,0x68],frameCounts:[0,0,0,0]}
@@ -83,6 +85,8 @@ async function main() {
   assert.equal(element('relative').textContent,'0.310');
   assert.equal(element('time').textContent,'Last valid frame 20 ms ago');
   assert.equal(element('metrics').cells[0].cells[1].textContent,'N/A');
+  assert.match(element('testStatus').textContent,/Idle · Relative/);
+  assert.equal(element('refX').max,180);
   assert.equal(run('count'),1);
 
   run('render(frame)');
@@ -129,16 +133,27 @@ async function main() {
   element('setBase').handlers.click();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests.at(-2).options.body,'baseline-accel');
+  run("frame.baselineCapture = {state:'Collecting',active:true,accepted:41,target:250}; render(frame)");
+  assert.match(element('base').textContent,/41 \/ 250/);
+  element('clearBase').handlers.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.at(-2).options.body,'baseline-cancel');
+  run("frame.baselineCapture = {state:'Timeout',active:false,accepted:41,target:250}; render(frame)");
+  assert.match(element('base').textContent,/baseline kept/);
 
-  run("frame.accuracy = {status:'Recording',stage:5,stageName:'Moving average',elapsed:2,duration:30,count:15,observed:16,dlpf:4,reference:[1,2,2.24],totalInferred:true,withReference:true,metrics:[[1.5,1.581,null,3],[3,3.162,null,6],[1,1.118,null,1]]}; render(frame)");
+  run("frame.accuracy = {status:'Recording',mode:'relative',stage:5,stageName:'Moving average',elapsed:2,duration:30,count:15,observed:16,dlpf:4,reference:[1,2,2.24],totalInferred:true,withReference:true,baseline:{capturedUs:42},metrics:[[1.5,1.581,null,3],[3,3.162,null,6],[1,1.118,null,1]]}; render(frame)");
   assert.match(element('testStatus').textContent,/15 \/ 16 valid/);
+  assert.match(element('testStatus').textContent,/Relative/);
   assert.match(element('testReference').textContent,/total derived/);
   assert.equal(element('metrics').cells[0].cells[1].textContent,'1.500');
   assert.equal(element('metrics').cells[1].cells[3].textContent,'1.118');
   assert.equal(element('saveTest').disabled,true);
   run("frame.accuracy.status = 'Complete'; render(frame)");
   element('saveTest').handlers.click();
-  assert.equal(JSON.parse(await downloads[0].text()).count,15);
+  const exported = JSON.parse(await downloads[0].text());
+  assert.equal(exported.count,15);
+  assert.equal(exported.mode,'relative');
+  assert.equal(exported.baseline.capturedUs,42);
   run("clearLive('Disconnected')");
   assert.equal(element('roll').textContent,'—');
   assert.equal(element('stages').cells[5].cells[3].textContent,'—');

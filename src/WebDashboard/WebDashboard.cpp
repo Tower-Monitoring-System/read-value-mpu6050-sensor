@@ -90,12 +90,20 @@ void WebDashboard::snapshot() {
         config::kDisplayDecimals, config::kPollIntervalMs, unsigned(s.stage), unsigned(s.dlpf));
   j.add(",\"baseline\":"); j.flag(s.angles.baselineSet);
   const auto baselineStage = !s.gyroConfirmed && !imu::accelerometerOnly(s.stage) ? imu::Calibrated : s.stage;
-  const bool baselineReady = valid && s.angles.stable &&
+  const auto capture = s.angles.baselineCapture;
+  const bool testing = s.reference.state == ReferenceState::Settling || s.reference.state == ReferenceState::Recording;
+  const bool baselineReady = valid && !s.calibrating && !capture.active() && !testing &&
                              s.angles.states[baselineStage] == imu::StageState::Ready;
   j.add(",\"baselineAvailable\":"); j.flag(baselineReady);
   j.add(",\"baselineConfirmation\":"); j.flag(baselineReady && !s.gyroConfirmed);
   j.add(",\"baselineSource\":\"%s\",\"baselineFallback\":", kStageNames[s.angles.baselineSource]);
   j.flag(s.angles.baselineFallback);
+  const bool selectedHasBaseline = (s.angles.baselineStages & imu::stageBit(s.stage)) != 0;
+  j.add(",\"baselineSelected\":"); j.flag(selectedHasBaseline);
+  j.add(",\"baselineCapture\":{\"state\":\"%s\",\"accepted\":%lu,\"target\":%lu,\"active\":",
+        baselineStatus(capture.state), static_cast<unsigned long>(capture.accepted),
+        static_cast<unsigned long>(config::kBaselineCaptureSamples));
+  j.flag(capture.active()); j.add("}");
   j.add(",\"alertAxes\":%u,\"temperature\":", valid ? unsigned(s.angles.alertAxes) : 0u);
   j.number(valid ? s.sample.temperatureC : NAN);
   j.add(",\"relative\":"); j.angles(valid ? s.angles.relative : imu::Angles{});
@@ -112,6 +120,7 @@ void WebDashboard::snapshot() {
     j.add("{\"id\":%u,\"name\":\"%s\",\"state\":\"%s\",\"reason\":\"%s\",\"valid\":",
           unsigned(i), kStageNames[i], state, reason);
     j.flag(hasData);
+    j.add(",\"baselineValid\":"); j.flag(s.angles.baselineStages & imu::stageBit(static_cast<imu::Stage>(i)));
     j.add(",\"value\":"); j.angles(hasData ? s.angles.stages[i] : imu::Angles{});
     j.add(",\"timeUs\":");
     if (hasData) j.add("%lld", static_cast<long long>(s.sample.timeUs));
@@ -132,7 +141,8 @@ void WebDashboard::snapshot() {
   j.add(",\"calibrationReferenceC\":"); j.number(config::kCalibrationReferenceC);
   j.add(",\"biasTemperatureC\":"); j.number(s.biasTemperatureC);
   j.add(",\"accuracyAvailable\":");
-  j.flag(valid && s.connected && !calibrating && !s.angles.dynamic && !s.angles.unsuitablePose &&
+  j.flag(valid && s.connected && !calibrating && !capture.active() && !s.angles.dynamic && !s.angles.unsuitablePose &&
+         (!s.angles.baselineSet || selectedHasBaseline) &&
          s.angles.states[s.stage] == imu::StageState::Ready);
   j.add(",\"calibrationIssue\":\"%s\",\"calibrationCounts\":[",
         calibrationIssue(s.calibrationIssues.last));
@@ -162,6 +172,29 @@ void WebDashboard::snapshot() {
         calibrationStatus(r.calibration), r.settings.seconds, static_cast<unsigned long>(r.observed),
         static_cast<unsigned long>(selectedMetrics[0].count));
   j.angles(r.settings.angles);
+  j.add(",\"mode\":\"%s\",\"defaultMode\":\"%s\",\"topconOrigin\":",
+        accuracyModeName(r.settings.mode), s.angles.baselineSet ? "relative" : "absolute");
+  j.angles(r.settings.independentOrigin);
+  j.add(",\"baseline\":");
+  if (!r.baseline.valid) {
+    j.add("null");
+  } else {
+    j.add("{\"capturedUs\":%lld,\"source\":%u,\"accelFallback\":",
+          static_cast<long long>(r.baseline.capturedUs), unsigned(r.baseline.source));
+    j.flag(r.baseline.accelFallback);
+    j.add(",\"stages\":[");
+    bool first = true;
+    for (uint8_t i = 0; i < imu::StageCount; ++i) {
+      if (!r.baseline.has(static_cast<imu::Stage>(i))) continue;
+      if (!first) j.add(",");
+      first = false;
+      j.add("{\"id\":%u,\"angles\":", unsigned(i)); j.angles(r.baseline.angles[i]);
+      const auto g = r.baseline.gravity[i];
+      j.add(",\"gravity\":"); j.numbers(g.x, g.y, g.z);
+      j.add("}");
+    }
+    j.add("]}");
+  }
   j.add(",\"totalInferred\":"); j.flag(r.settings.totalInferred);
   j.add(",\"withReference\":"); j.flag(r.settings.withReference);
   j.add(",\"accelConfirmed\":"); j.flag(r.accelConfirmed);
@@ -214,29 +247,37 @@ void WebDashboard::control() {
   Command command{};
   if (action == "baseline") command.action = Action::Baseline;
   else if (action == "baseline-accel") command.action = Action::BaselineAccel;
+  else if (action == "baseline-cancel") command.action = Action::CancelBaseline;
   else if (action == "clear") command.action = Action::ClearBaseline;
   else if (action == "calibrate") command.action = Action::Calibrate;
   else if (action == "cancel") command.action = Action::CancelCalibration;
   else if (action == "reference-stop") command.action = Action::CancelReference;
   else if (action == "reference-reset") command.action = Action::ResetReference;
-  else if (action == "reference-no-angle 30" || action == "reference-no-angle 60") {
+  else if (action.startsWith("reference-no-angle ")) {
     command.action = Action::StartReference;
-    command.reference.withReference = false;
-    command.reference.seconds = action.endsWith("30") ? 30 : 60;
+    auto& ref = command.reference;
+    char mode[9], extra;
+    const int fields = sscanf(action.c_str(), "reference-no-angle %u %8s %c", &ref.seconds, mode, &extra);
+    if ((fields != 1 && fields != 2) || (fields == 2 && !parseAccuracyMode(mode, ref.mode))) {
+      server_.send(400, "application/json", "{\"id\":null,\"status\":\"rejected\",\"reason\":\"Invalid accuracy mode or duration\"}");
+      return;
+    }
+    ref.withReference = false;
   } else if (action.startsWith("reference-start ")) {
     command.action = Action::StartReference;
-    char total[32], extra;
+    char total[32], mode[9], extra;
     auto& ref = command.reference;
-    const int fields = sscanf(action.c_str(), "reference-start %f %f %u %31s %c",
-                              &ref.angles.roll, &ref.angles.pitch, &ref.seconds, total, &extra);
-    bool valid = fields == 4;
+    const int fields = sscanf(action.c_str(), "reference-start %f %f %u %31s %8s %f %f %c",
+                              &ref.angles.roll, &ref.angles.pitch, &ref.seconds, total, mode,
+                              &ref.independentOrigin.roll, &ref.independentOrigin.pitch, &extra);
+    bool valid = fields == 4 || ((fields == 5 || fields == 7) && parseAccuracyMode(mode, ref.mode));
     if (valid && strcmp(total, "auto")) {
       ref.totalInferred = false;
       char* end;
       ref.angles.tilt = strtof(total, &end);
       valid = end != total && !*end;
     }
-    if (!valid || !validateReference(ref)) {
+    if (!valid) {
       server_.send(400, "application/json", "{\"id\":null,\"status\":\"rejected\","
                    "\"reason\":\"Use roll/pitch within ±75° and total within 0–180°; supplied angles must agree\"}");
       return;
@@ -283,14 +324,14 @@ void WebDashboard::commandReceipt() {
     return;
   }
   const auto& receipt = data_.commands[ticket % Telemetry::kReceipts];
-  const bool applied = receipt.reason == CommandReason::Applied;
+  const bool applied = receipt.reason == CommandReason::Applied || receipt.reason == CommandReason::BaselineStarted;
   j.add("{\"id\":%lu,\"status\":\"%s\",\"reason\":\"%s\",\"result\":{\"mode\":%u,\"dlpf\":%u,"
         "\"calibration\":\"%s\",\"reference\":\"%s\",\"baseline\":",
         static_cast<unsigned long>(ticket), applied ? "applied" : "rejected", commandReason(receipt.reason),
         unsigned(receipt.stage), unsigned(receipt.dlpf), calibrationStatus(receipt.calibration),
         referenceStatus(receipt.reference));
   j.flag(receipt.baseline);
-  j.add("}}");
+  j.add(",\"baselineCapture\":\"%s\"}}", baselineStatus(receipt.baselineCapture));
   server_.send(200, "application/json", payload_);
 }
 

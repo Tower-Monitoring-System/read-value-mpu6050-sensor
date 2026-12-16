@@ -205,8 +205,10 @@ void pipelineValidityAndBaseline() {
   assert(frame.states[MovingAverage] == StageState::Ready && !frame.ready);
   near(frame.stages[MovingAverage].roll, 8);
   assert(p.setBaseline(frame, MovingAverage, true));
-  frame = p.update(sample(16, 8, 0, {5, 0, 0}), c, Calibrated);
+  for (unsigned i = 16; i < 16 + config::kBaselineCaptureSamples; ++i)
+    frame = p.update(sample(i, 8, 0, {5, 0, 0}), c, Calibrated);
   near(frame.relative.tilt, 0);
+  assert(p.baseline().valid == kAccelStages);
   assert(frame.baselineFallback && frame.baselineSource == MovingAverage);
   p.clearBaseline();
   p.reset();
@@ -218,33 +220,37 @@ void pipelineValidityAndBaseline() {
   near(frame.stages[Final].tilt, 1);
   assert(p.setBaseline(frame));
   frame = p.update(sample(19, 1, 0), c);
+  assert(!frame.baselineSet); // The first frame cannot commit a 250-sample baseline.
+  for (unsigned i = 20; i < 19 + config::kBaselineCaptureSamples; ++i)
+    frame = p.update(sample(i, 1, 0), c);
+  assert(p.baseline().valid == kAllStages);
   near(frame.relative.tilt, 0);
   near(frame.stages[Final].tilt, 1);
   assert(frame.alertReady && !frame.alertAxes);
-  for (unsigned i = 20; i < 600; ++i) frame = p.update(sample(i, 0, 1), c);
+  for (unsigned i = 19 + config::kBaselineCaptureSamples; i < 800; ++i) frame = p.update(sample(i, 0, 1), c);
   near(frame.stages[Final].tilt, 1, 0.002);
   near(frame.relative.tilt, 1.41418, 0.002);
   assert(frame.alertAxes == 3);
 
-  Sample invalid = sample(600);
+  Sample invalid = sample(800);
   invalid.status = SampleStatus::I2cError;
   frame = p.update(invalid, c);
   assert(!frame.ready && !frame.alertReady && std::isnan(frame.stages[Raw].roll));
-  frame = p.update(sample(601, 0, 1, {200, 0, 0}), c);
+  frame = p.update(sample(801, 0, 1, {200, 0, 0}), c);
   assert(frame.gap && !frame.ready);
   near(frame.stages[Complementary].roll, 0, 0.001);
-  frame = p.update(sample(610, 0.25f, 0, {200, 0, 0}), c);
+  frame = p.update(sample(810, 0.25f, 0, {200, 0, 0}), c);
   assert(frame.gap && !frame.ready && frame.baselineSet);
   near(frame.stages[Complementary].roll, 0.25);
-  frame = p.update(sample(610, 1, 1), c);
+  frame = p.update(sample(810, 1, 1), c);
   assert(frame.gap && std::isnan(frame.stages[Complementary].roll));
-  Sample dynamic = sample(611, 0.25f);
+  Sample dynamic = sample(811, 0.25f);
   dynamic.accelerationG.z += 0.4f;
   frame = p.update(dynamic, c);
   assert(frame.dynamic && frame.gyroPrediction && !frame.ready && !frame.alertReady);
-  frame = p.update(sample(612, 100, 0), c);
+  frame = p.update(sample(812, 100, 0), c);
   assert(frame.unsuitablePose && std::isnan(frame.stages[Final].tilt));
-  auto clipped = sample(613, 0, 0, {250, 0, 0});
+  auto clipped = sample(813, 0, 0, {250, 0, 0});
   clipped.status = SampleStatus::GyroSaturated;
   frame = p.update(clipped, c);
   assert(frame.states[Raw] == StageState::Ready && frame.states[StandaloneKalman] == StageState::Ready);
@@ -254,10 +260,66 @@ void pipelineValidityAndBaseline() {
   settings.alpha = 0.95f;
   settings.window = 3;
   assert(p.configure(settings));
-  for (unsigned i = 613; i < 616; ++i) frame = p.update(sample(i, 1, 0), c);
+  for (unsigned i = 813; i < 816; ++i) frame = p.update(sample(i, 1, 0), c);
   assert(frame.ready && !frame.baselineSet);
   settings.r = NAN;
   assert(!p.configure(settings));
+}
+
+void baselineCapture() {
+  InclinationPipeline p;
+  auto c = calibrated();
+  c.accel = {{0.02f, 0, 0}, {1, 1, 1}};
+  unsigned sequence = 1;
+  const auto tick = [&](float roll, float pitch = 24, Vec3 gyro = {}) {
+    return p.update(sample(sequence++, roll, pitch, gyro), c);
+  };
+  InclinationFrame frame;
+  for (unsigned i = 0; i < 30; ++i) frame = tick(-1.5f);
+  assert(p.startBaseline(frame, int64_t(sequence - 1) * config::kSampleIntervalUs, Final));
+  assert(!p.startBaseline(frame, int64_t(sequence) * config::kSampleIntervalUs, Raw));
+  for (unsigned i = 0; i < 40; ++i) frame = tick(-1.5f);
+  const auto count = frame.baselineCapture.accepted;
+  auto dropped = sample(sequence++);
+  dropped.status = SampleStatus::I2cError;
+  frame = p.update(dropped, c);
+  assert(frame.baselineCapture.accepted == count && !frame.baselineSet);
+  unsigned guard = 0;
+  while (p.baselineProgress().accepted < config::kBaselineCaptureSamples - 1 && guard++ < 300)
+    frame = tick(-1.5f);
+  assert(frame.baselineCapture.accepted == 249 && !frame.baselineSet);
+  frame = tick(-1.3f);
+  assert(frame.baselineCapture.state == BaselineState::Complete && frame.baselineCapture.accepted == 250);
+  assert(p.baseline().valid == kAllStages);
+  near(p.baseline().angles[Raw].roll, (-1.5 * 249 - 1.3) / 250.0, 2e-5);
+  assert(fabs(p.baseline().angles[Raw].pitch - p.baseline().angles[Calibrated].pitch) > 0.9);
+  near(magnitude(p.baseline().gravity[Raw]), 1, 1e-6);
+  for (unsigned i = 0; i < 120; ++i) frame = tick(-1.5f);
+  auto before = p.baseline();
+  frame = p.update(sample(sequence++, -1.5f, 24), c, Raw);
+  near(frame.relative.roll, -0.0008, 2e-5);
+  near(frame.relative.pitch, 0, 1e-5);
+  assert(frame.baselineSource == Final && p.baseline().capturedUs == before.capturedUs);
+
+  assert(p.setBaseline(frame, Raw));
+  for (unsigned i = 0; i < 30; ++i) frame = tick(-1.5f);
+  const auto moved = tick(5, 24, {4, 0, 0});
+  assert(moved.baselineCapture.state == BaselineState::WaitingStable && moved.baselineCapture.accepted == 0);
+  for (unsigned i = 0; i < unsigned(config::kBaselineCaptureTimeoutMs / 20); ++i) frame = tick(5);
+  assert(frame.baselineCapture.state == BaselineState::Timeout);
+  assert(p.baseline().capturedUs == before.capturedUs && p.baseline().valid == kAllStages);
+  assert(p.setBaseline(frame, Raw));
+  for (unsigned i = 0; i < 50; ++i) frame = tick(5);
+  assert(p.cancelBaseline() && !p.cancelBaseline());
+  assert(p.baseline().capturedUs == before.capturedUs);
+  assert(p.setBaseline(frame, Raw));
+  for (unsigned i = 0; i < config::kBaselineCaptureSamples; ++i) frame = tick(5);
+  assert(p.baseline().source == Raw && p.baseline().capturedUs > before.capturedUs);
+  near(p.baseline().angles[Raw].roll, 5);
+  p.clearBaseline(kAllStages & ~kAccelStages);
+  assert(p.baseline().valid == kAccelStages);
+  frame = tick(5);
+  assert(isnan(frame.relative.roll));
 }
 
 void intermittentCalibrationAndConcurrentStages() {
@@ -361,6 +423,79 @@ void referenceCapture() {
   assert(isnan(test.axis(2).mae) && !test.record().settings.totalInferred);
 
 }
+
+void relativeAccuracy() {
+  using namespace monitor;
+  ReferenceCapture test;
+  ReferenceRecord record;
+  record.gyroConfirmed = true;
+  record.settings = {{0.5f, 0, NAN}, 30, true, true, AccuracyMode::Relative};
+  assert(!test.start(record, 0));
+  record.baseline.valid = kAllStages;
+  record.baseline.capturedUs = 120;
+  InclinationFrame frame;
+  for (unsigned i = 0; i < StageCount; ++i) {
+    // Stage-specific offsets should cancel only against the matching baseline.
+    const float angle = -1.5f - i * 0.1f;
+    record.baseline.angles[i] = tilt::fromAxes(angle, 25);
+    record.baseline.gravity[i] = tilt::gravityVector(record.baseline.angles[i]);
+    frame.stages[i] = tilt::fromAxes(angle + 0.51f, 25);
+    frame.states[i] = StageState::Ready;
+  }
+  record.stage = Raw;
+  record.settings.mode = AccuracyMode::Auto;
+  assert(test.start(record, 1000000) && test.record().settings.mode == AccuracyMode::Relative);
+  assert(isnan(test.record().settings.angles.tilt));
+  test.update(frame, 5999999);
+  assert(test.axis(0).count == 0);
+  test.update(frame, 6000000);
+  test.update(frame, 6000000);
+  near(frame.stages[Raw].roll, -0.990, 2e-6);
+  near(record.baseline.relative(Raw, frame.stages[Raw]).roll, 0.510, 2e-6);
+  for (unsigned i = 0; i < StageCount; ++i) {
+    const auto roll = test.axis(static_cast<Stage>(i), 0);
+    assert(roll.count == 1);
+    near(roll.mae, 0.010, 2e-6);
+    near(roll.rmse, 0.010, 2e-6);
+    near(roll.maxError, 0.010, 2e-6);
+    near(roll.meanError, 0.010, 2e-6);
+  }
+  assert(isnan(test.axis(2).mae));
+  const double d = 57.29577951308232;
+  const double expected = acos(pow(sin(25 / d), 2) + pow(cos(25 / d), 2) * cos(0.51 / d)) * d;
+  near(test.axis(2).mean, expected, 2e-6);
+  assert(test.stop(6010000));
+  record.settings.mode = AccuracyMode::Absolute;
+  assert(test.start(record, 6100000));
+  test.update(frame, 11100000);
+  near(test.axis(0).mae, 1.49, 2e-6);
+  assert(test.stop(11110000));
+
+  record.settings.mode = AccuracyMode::Relative;
+  record.settings.totalInferred = false;
+  record.settings.angles.tilt = 0.2f; // An independent relative reference, without independent starting geometry.
+  assert(test.start(record, 11200000));
+  test.update(frame, 16200000);
+  near(test.axis(2).mae, expected - 0.2, 2e-6);
+  assert(test.stop(16210000));
+
+  record.settings.angles.tilt = NAN;
+  record.settings.totalInferred = true;
+  record.settings.independentOrigin = {-2, 25, NAN};
+  assert(test.start(record, 16300000));
+  const double referenceZ = acos(pow(sin(25 / d), 2) + pow(cos(25 / d), 2) * cos(0.5 / d)) * d;
+  near(test.record().settings.angles.tilt, referenceZ, 2e-6);
+  test.update(frame, 21300000);
+  near(test.axis(2).mae, expected - referenceZ, 2e-6);
+  assert(test.stop(21310000));
+  record.baseline.valid = kAccelStages & ~stageBit(Raw);
+  assert(!test.start(record, 21400000)); // Relative never becomes absolute because this stage lacks a baseline.
+  record.stage = Calibrated;
+  assert(test.start(record, 21500000));
+  frame.states[Hybrid] = StageState::WaitingForGyro;
+  test.update(frame, 26500000);
+  assert(test.axis(Calibrated, 0).count == 1 && test.axis(Hybrid, 0).count == 0);
+}
 void comparison() {
   constexpr const char* labels[] = {"Raw", "Calibrated", "Complementary", "Standalone",
                                     "Comp+Kalman", "MovingAverage", "HybridFinal"};
@@ -430,7 +565,8 @@ void comparison() {
   for (unsigned i = 1; i <= 180000; ++i) f = p.update(sample(i, 0, 26), c);
   near(f.stages[Final].roll, 26, 1e-4);
   assert(p.setBaseline(f, Hybrid));
-  f = p.update(sample(180001, 0, 26), c, StandaloneKalman);
+  for (unsigned i = 180001; i < 180001 + config::kBaselineCaptureSamples; ++i)
+    f = p.update(sample(i, 0, 26), c, StandaloneKalman);
   near(f.relative.tilt, 0, 1e-4);
   assert(f.baselineSource == Hybrid);
 
@@ -488,8 +624,10 @@ int main(int argc, char** argv) {
   calibration();
   intermittentCalibrationAndConcurrentStages();
   referenceCapture();
+  relativeAccuracy();
   pipelineValidityAndBaseline();
+  baselineCapture();
   comparison();
   if (argc == 2) replay(argv[1]);
-  std::puts("8 DSP and accuracy test groups passed");
+  std::puts("10 DSP, baseline and accuracy test groups passed");
 }

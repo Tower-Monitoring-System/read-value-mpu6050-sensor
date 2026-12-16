@@ -19,6 +19,32 @@ inline bool stageHasData(StageState state) {
 inline bool accelerometerOnly(Stage stage) {
   return stage == Raw || stage == Calibrated || stage == StandaloneKalman || stage == MovingAverage;
 }
+using StageMask = uint8_t;
+constexpr StageMask stageBit(Stage stage) {
+  return stage < StageCount ? StageMask{1} << stage : 0;
+}
+constexpr StageMask kAllStages = (1u << StageCount) - 1u;
+constexpr StageMask kAccelStages = stageBit(Raw) | stageBit(Calibrated) |
+                                   stageBit(StandaloneKalman) | stageBit(MovingAverage);
+
+struct Baseline {
+  Angles angles[StageCount];
+  Vec3 gravity[StageCount];
+  int64_t capturedUs = 0;
+  StageMask valid = 0;
+  Stage source = Final;
+  bool accelFallback = false;
+
+  bool has(Stage stage) const { return (valid & stageBit(stage)) != 0; }
+  Angles relative(Stage stage, Angles current) const;
+};
+
+enum class BaselineState : uint8_t { Idle, WaitingStable, Collecting, Complete, Timeout, Cancelled };
+struct BaselineProgress {
+  BaselineState state = BaselineState::Idle;
+  uint32_t accepted = 0;
+  bool active() const { return state == BaselineState::WaitingStable || state == BaselineState::Collecting; }
+};
 
 struct FilterSettings {
   float alpha = config::kComplementaryAlpha;
@@ -36,6 +62,8 @@ struct InclinationFrame {
   bool ready = false, alertReady = false, baselineSet = false, stable = false;
   Stage baselineSource = Final;
   bool baselineFallback = false;
+  StageMask baselineStages = 0;
+  BaselineProgress baselineCapture;
   uint8_t alertAxes = 0;
 };
 
@@ -46,8 +74,15 @@ class InclinationPipeline {
   InclinationFrame update(const Sample& sample, const CalibrationData& calibration, Stage selected = Final);
   void reset();
   void resetFusion();
-  bool setBaseline(const InclinationFrame& current, Stage source = Final, bool accelFallback = false);
-  void clearBaseline();
+  bool startBaseline(const InclinationFrame& current, int64_t nowUs, Stage source = Final,
+                     bool accelFallback = false);
+  bool setBaseline(const InclinationFrame& current, Stage source = Final, bool accelFallback = false) {
+    return startBaseline(current, lastUs_, source, accelFallback);
+  }
+  bool cancelBaseline();
+  void clearBaseline(StageMask affected = kAllStages);
+  const Baseline& baseline() const { return baseline_; }
+  BaselineProgress baselineProgress() const { return capture_; }
 
  private:
   struct Window {
@@ -56,21 +91,37 @@ class InclinationPipeline {
     Angles update(Angles a);
     MovingAverageFilter x, y, z;
   };
+  struct BaselineObservation {
+    Vec3 gravity, gyro;
+    bool usable = false, gyroConfirmed = false, saturated = false;
+  };
+  struct BaselineAccumulator {
+    double rollDelta = 0, pitch = 0, tilt = 0, gx = 0, gy = 0, gz = 0;
+    float firstRoll = 0;
+  };
 
   FilterSettings settings_;
   ComplementaryFilter roll_, pitch_;
   KalmanFilter standalone_, hybrid_;
   Window accelWindow_, fusionWindow_;
-  Angles baselineAngles_;
-  Vec3 baselineGravity_, stationaryGravity_, stationaryGyro_;
+  Baseline baseline_;
+  BaselineProgress capture_;
+  BaselineAccumulator captureSum_[StageCount];
+  Vec3 captureGravity_, captureGyro_, stationaryGravity_, stationaryGyro_;
+  int64_t captureDeadlineUs_ = 0, captureEvidenceUs_ = 0;
+  StageMask captureStages_ = 0;
   int64_t lastUs_ = 0, lastGravityUs_ = 0, lastFusionGravityUs_ = 0;
   uint32_t lastSequence_ = 0;
   unsigned stationarySamples_ = 0;
-  Stage baselineSource_ = Final;
-  bool haveSample_ = false, baselineSet_ = false, baselineFallback_ = false;
+  Stage captureSource_ = Final;
+  bool haveSample_ = false, captureFallback_ = false, captureAnchored_ = false;
 
   void evaluateStationary(Vec3 a, Vec3 gyro, bool gyroConfirmed, bool valid);
-  Angles relativeToBaseline(Angles current) const;
+  InclinationFrame measure(const Sample& sample, const CalibrationData& calibration,
+                           BaselineObservation& observation);
+  void updateBaseline(const InclinationFrame& frame, const BaselineObservation& observation, int64_t nowUs);
+  void restartBaselineWindow();
+  bool finishBaseline(int64_t nowUs);
 };
 
 } // namespace imu

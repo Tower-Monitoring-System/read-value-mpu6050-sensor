@@ -17,7 +17,7 @@ class WebDashboard {
   MonitorRuntime& runtime_;
   WebServer server_{80};
   Telemetry data_;
-  char payload_[6800]{};
+  char payload_[8192]{};
 };
 
 } // namespace monitor

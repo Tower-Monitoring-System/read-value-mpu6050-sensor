@@ -175,6 +175,7 @@ const visibility = [true,true,true], colors = ['#087a70','#ad571c','#255a9c'];
 let cursor = 0, count = 0, lastSeq = null, lastUs = 0, transportEpoch = 0;
 let logging = true, decimals = 3, pollMs = 125, activeMode = 6, activeDlpf = 4, busy = false;
 let baselineConfirmation = false;
+let baselineCapturing = false;
 let viewSeconds = 60, lastValidAt = null, completedTest = null;
 const format = (value, places = decimals, fallback = '—') => Number.isFinite(value) ? value.toFixed(places) : fallback;
 const joined = (values, places = decimals) => values.map(v => format(v, places)).join(' / ');
@@ -265,8 +266,18 @@ function accuracy(test) {
   $('saveTest').disabled = completedTest === null;
   $('stopTest').disabled = !running; $('resetTest').disabled = running;
   for (const id of ['refX','refY','refZ','duration']) $(id).disabled = running;
-  text('testStatus',test.status === 'Idle' ? 'Idle' : test.status + ' · ' +
+  const mode = test.status === 'Idle' ? test.defaultMode : test.mode;
+  const label = mode === 'relative' ? 'Relative' : 'Absolute';
+  text('testStatus',test.status === 'Idle' ? 'Idle · ' + label : test.status + ' · ' + label + ' · ' +
     format(test.elapsed,1) + ' / ' + test.duration + ' s · ' + test.count + ' / ' + test.observed + ' valid');
+  if (!running) {
+    const limit = mode === 'relative' ? 180 : 75;
+    for (const id of ['refX','refY']) { $(id).min = -limit; $(id).max = limit; }
+    $('refZ').placeholder = mode === 'relative' ? 'Optional TOPCON Z' : 'Derived';
+    $('refZ').title = mode === 'relative'
+      ? 'Enter the relative spatial angle from TOPCON. A blank Z leaves its error metrics unavailable.'
+      : 'A blank Z can be derived from independent absolute roll and pitch.';
+  }
   text('testReference',test.status === 'Idle' ? '' : test.stageName + ' · DLPF ' + (test.dlpf ? 'on' : 'off') +
     (test.withReference ? ' · Ref. ' + joined(test.reference) + '°' + (test.totalInferred ? ' (total derived)' : '')
                         : ' · Stability only'));
@@ -296,7 +307,14 @@ function render(s) {
   ['roll','pitch','tilt'].forEach((id,i) => text(id,format(values[i])));
   text('relative',format(s.relative[2])); text('relX','Δ Roll '+format(s.relative[0]));
   text('relY','Δ Pitch '+format(s.relative[1])); text('temp',format(s.temperature,2));
-  text('base',s.baseline ? (s.baselineFallback ? 'Accel-only baseline · ' : 'Baseline · ') + s.baselineSource : 'Baseline unset');
+  const capture = s.baselineCapture;
+  const source = (s.baselineFallback ? 'Accel-only baseline · ' : 'Baseline · ') + s.baselineSource;
+  baselineCapturing = capture.active;
+  let baseStatus = !s.baseline ? 'Baseline unset' : s.baselineSelected ? source : 'No baseline for this filter';
+  if (capture.active) baseStatus = capture.state + ' · ' + capture.accepted + ' / ' + capture.target;
+  if (capture.state === 'Timeout') baseStatus = s.baseline ? 'Capture timed out · baseline kept' : 'Capture timed out';
+  if (capture.state === 'Cancelled') baseStatus = s.baseline ? 'Capture cancelled · baseline kept' : 'Capture cancelled';
+  text('base',baseStatus);
   text('alert',s.alertAxes ? 'Threshold ' + ['X','Y','Z'].filter((_,i) => s.alertAxes & (1<<i)).join(', ') : '');
   rows.forEach(({row,status,values:cells},i) => {
     const stage = s.stages[i];
@@ -307,10 +325,12 @@ function render(s) {
   const d = s.stats, v = d.angles;
   const testing = accuracy(s.accuracy);
   baselineConfirmation = s.baselineConfirmation;
-  $('setBase').disabled = !s.baselineAvailable; $('clearBase').disabled = !s.baseline;
-  $('setBase').title = s.baselineAvailable ? '' : 'Hold still until the reference filter is ready';
-  $('calibrate').disabled = s.calibrating || testing; $('cancelCal').disabled = !s.calibrating;
-  $('dlpf').disabled = testing || s.calibrating;
+  $('setBase').disabled = !s.baselineAvailable;
+  $('clearBase').disabled = testing || (!s.baseline && !baselineCapturing);
+  text('clearBase',baselineCapturing ? 'Cancel baseline' : 'Clear baseline');
+  $('setBase').title = s.baselineAvailable ? 'Hold still during the capture' : 'Wait until the reference filter is ready';
+  $('calibrate').disabled = s.calibrating || testing || baselineCapturing; $('cancelCal').disabled = !s.calibrating;
+  $('dlpf').disabled = testing || s.calibrating || baselineCapturing;
   $('startTest').disabled = testing || !s.accuracyAvailable;
   diag('sensorDiag',[d.resources[3] ? '0x'+d.resources[3].toString(16) : '—',format(d.resources[2]/1000,0)+' kHz',format(d.counts[0],0)]);
   diag('calDiag',[joined(s.bias),s.accelConfirmed ? 'Calibrated' : 'Factory',s.calibrationStable ? 'Validated' : 'Pending',
@@ -371,7 +391,8 @@ $('accuracyForm').addEventListener('submit',e => {
   command(['reference-start',x || 'nan',y || 'nan',$('duration').value,z || 'auto'].join(' '));
 });
 document.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click',() => {
-  if (b.dataset.action === 'baseline' && baselineConfirmation) {
+  if (b.dataset.action === 'clear' && baselineCapturing) command('baseline-cancel');
+  else if (b.dataset.action === 'baseline' && baselineConfirmation) {
     if (window.confirm('Gyro bias is unverified. Save an accelerometer-only baseline for this orientation?')) command('baseline-accel');
   } else command(b.dataset.action);
 }));

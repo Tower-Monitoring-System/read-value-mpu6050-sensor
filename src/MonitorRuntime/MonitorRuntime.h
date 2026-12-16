@@ -9,7 +9,7 @@
 namespace monitor {
 
 enum class Action : uint8_t {
-  Baseline, BaselineAccel, ClearBaseline, Calibrate, CalibrateLevel, CancelCalibration,
+  Baseline, BaselineAccel, ClearBaseline, CancelBaseline, Calibrate, CalibrateLevel, CancelCalibration,
   Select, Dlpf, Reconnect, SaveAccel, ResetStats, StartReference, CancelReference, ResetReference, FilterParameters
 };
 
@@ -24,8 +24,8 @@ struct Command {
 
 enum class CommandReason : uint8_t {
   Applied, ReferenceActive, CalibrationActive, CalibrationInactive, SensorUnavailable,
-  BaselineUnavailable, BaselineMoving, BaselineConfirmation, StageUnavailable, InvalidSetting,
-  InvalidReference, ReferenceInactive
+  BaselineUnavailable, BaselineConfirmation, StageUnavailable, InvalidSetting,
+  InvalidReference, ReferenceInactive, BaselineActive, BaselineInactive, BaselineStarted, ReferenceBaselineUnavailable
 };
 
 struct CommandReceipt {
@@ -36,6 +36,7 @@ struct CommandReceipt {
   imu::CalibrationState calibration = imu::CalibrationState::Idle;
   ReferenceState reference = ReferenceState::Idle;
   bool baseline = false;
+  imu::BaselineState baselineCapture = imu::BaselineState::Idle;
 };
 
 struct Telemetry {
@@ -111,6 +112,7 @@ const char* sampleStatus(imu::SampleStatus status);
 const char* calibrationStatus(imu::CalibrationState state);
 const char* calibrationIssue(imu::CalibrationIssue issue);
 const char* referenceStatus(ReferenceState state);
+const char* baselineStatus(imu::BaselineState state);
 const char* commandReason(CommandReason reason);
 const char* stageStatus(imu::StageState state);
 extern const char* const kStageNames[imu::StageCount];

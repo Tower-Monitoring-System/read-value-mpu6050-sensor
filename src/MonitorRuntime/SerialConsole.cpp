@@ -6,10 +6,34 @@ namespace {
 
 void help() {
   Serial.println("H help | DEV/REL log mode | 0 or T <roll> <pitch> reference capture | X cancel capture");
+  Serial.println("T ABS <roll> <pitch> [total] | T REL <roll> <pitch> [total]");
   Serial.println("G gyro calibration | C cancel | B set baseline | B ACC confirm accel-only baseline");
-  Serial.println("U clear baseline | I reconnect | ACC LEVEL use an independently levelled fixture");
+  Serial.println("B CANCEL cancel baseline capture | U clear baseline | I reconnect | ACC LEVEL use level fixture");
   Serial.println("R reset statistics | D <0|1> DLPF | M <0..6> stage | F <alpha> <Q> <R> <N> <threshold>");
   Serial.println("ACC <offsetXg> <offsetYg> <offsetZg> <scaleX> <scaleY> <scaleZ>");
+}
+
+bool parseReference(const char* line, ReferenceSettings& settings) {
+  if (!strcmp(line, "0")) {
+    settings.angles = {0, 0, NAN};
+    return true;
+  }
+  if (strncmp(line, "T ", 2)) return false;
+  const char* input = line + 2;
+  if (!strncmp(input, "ABS ", 4)) {
+    settings.mode = AccuracyMode::Absolute;
+    input += 4;
+  } else if (!strncmp(input, "REL ", 4)) {
+    settings.mode = AccuracyMode::Relative;
+    input += 4;
+  }
+  char extra;
+  auto& a = settings.angles;
+  if (sscanf(input, "%f %f %f %c", &a.roll, &a.pitch, &a.tilt, &extra) == 3) {
+    settings.totalInferred = false;
+    return true;
+  }
+  return sscanf(input, "%f %f %c", &a.roll, &a.pitch, &extra) == 2;
 }
 
 } // namespace
@@ -58,7 +82,6 @@ bool SerialConsole::parseWifi() {
 void SerialConsole::parse() {
   if (parseWifi()) return;
   Command c{};
-  float roll = 0, pitch = 0;
   int setting = 0, window = 0;
   char extra;
   if (!strcmp(line_, "H")) { help(); return; }
@@ -67,17 +90,15 @@ void SerialConsole::parse() {
     Serial.println(development_ ? "Development serial" : "Release serial");
     return;
   }
-  if (!strcmp(line_, "0") || (sscanf(line_, "T %f %f %c", &roll, &pitch, &extra) == 2 &&
-                               isfinite(roll) && isfinite(pitch) &&
-                               fabsf(roll) <= 75 && fabsf(pitch) <= 75)) {
+  if (parseReference(line_, c.reference)) {
     c.action = Action::StartReference;
-    c.reference.angles = {roll, pitch, NAN};
   } else if (!strcmp(line_, "X")) c.action = Action::CancelReference;
   else if (!strcmp(line_, "I")) c.action = Action::Reconnect;
   else if (!strcmp(line_, "G")) c.action = Action::Calibrate;
   else if (!strcmp(line_, "C")) c.action = Action::CancelCalibration;
   else if (!strcmp(line_, "B")) c.action = Action::Baseline;
   else if (!strcmp(line_, "B ACC")) c.action = Action::BaselineAccel;
+  else if (!strcmp(line_, "B CANCEL")) c.action = Action::CancelBaseline;
   else if (!strcmp(line_, "ACC LEVEL")) c.action = Action::CalibrateLevel;
   else if (!strcmp(line_, "U")) c.action = Action::ClearBaseline;
   else if (!strcmp(line_, "R")) c.action = Action::ResetStats;
@@ -110,7 +131,8 @@ void SerialConsole::parse() {
 }
 
 void SerialConsole::reportReference() {
-  Serial.println("Reference capture, common timestamps, angles in degrees");
+  Serial.printf("Reference capture (%s), common timestamps, angles in degrees\n",
+                accuracyModeName(data_.reference.settings.mode));
   constexpr const char* labels[] = {"X", "Y", "Z"};
   for (unsigned stage = 0; stage < imu::StageCount; ++stage) {
     for (unsigned i = 0; i < 3; ++i) {
@@ -153,10 +175,17 @@ void SerialConsole::poll() {
     lastCalibration_ = data_.calibrationState;
   }
   if (data_.reference.state != lastReference_) {
-    Serial.printf("Reference %s\n", referenceStatus(data_.reference.state));
+    Serial.printf("Reference %s (%s)\n", referenceStatus(data_.reference.state),
+                  accuracyModeName(data_.reference.settings.mode));
     if (data_.reference.state == ReferenceState::Complete || data_.reference.state == ReferenceState::Stopped)
       reportReference();
     lastReference_ = data_.reference.state;
+  }
+  if (angles.baselineCapture.state != lastBaseline_) {
+    lastBaseline_ = angles.baselineCapture.state;
+    Serial.printf("Baseline %s, %lu/%lu samples\n", baselineStatus(lastBaseline_),
+                  static_cast<unsigned long>(angles.baselineCapture.accepted),
+                  static_cast<unsigned long>(config::kBaselineCaptureSamples));
   }
   if (data_.commandTicket != lastCommand_) {
     const auto& result = data_.commands[data_.commandTicket % Telemetry::kReceipts];

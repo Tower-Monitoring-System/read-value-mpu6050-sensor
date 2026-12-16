@@ -1,6 +1,16 @@
 # Báo cáo kỹ thuật MPU6050
 
-## Nguyên nhân và hồi quy
+## Baseline nhiều mẫu và Accuracy tương đối
+
+- Kiểm thử hồi quy tái hiện lỗi ghi baseline ngay từ một khung. **ReferenceCapture** trước đây đọc trực tiếp góc tuyệt đối của từng nhánh. Bản sửa chỉ lưu baseline sau 250 timestamp tĩnh chung trong tối đa 15 giây. Mỗi nhánh có trung bình roll đã unwrap, pitch và góc Z tuyệt đối, cùng vector trọng lực trung bình đã chuẩn hóa. Mẫu lỗi ngắn bị bỏ qua. Chuyển động làm bỏ phần đang tích lũy. Hủy hoặc hết hạn giữ baseline đã ghi.
+- Accuracy cố định chế độ đo và bản chụp baseline khi bắt đầu. Test với baseline roll **−1,500°**, góc đo tuyệt đối **−0,990°** và tham chiếu tương đối **+0,500°** cho góc đo tương đối **+0,510°** và MAE, RMSE, sai số cực đại và bias đều **0,010°** trên một mẫu. Cùng dữ liệu trong Absolute với giá trị nhập **+0,500°** cho MAE **1,490°**. Z Relative hiện **N/A** nếu thiếu cả tổng nghiêng chuẩn trực tiếp lẫn hình học độc lập để suy ra.
+- Mười nhóm DSP/baseline/accuracy, kiểm thử driver/runtime mô phỏng và dashboard đều qua. Bao phủ đủ 250 mẫu, tư thế nghiêng, mất một khung, chuyển động, timeout, hủy, retry, hiệu lực từng nhánh sau hiệu chuẩn, khóa baseline khi đo, hình học Z và xuất JSON. Markup và CSS dashboard trùng với phiên bản trước.
+- Build **ESP32 Dev Module** với **--warnings all** thành công. Bản build khớp với 32 tệp firmware và bỏ cấu hình Wi-Fi cục bộ. Firmware dùng **1.041.420 byte flash (79%)** và **81.952 byte RAM tĩnh (25%)**, tăng **6.096 byte flash** và **3.176 byte RAM tĩnh** so với bản build 227d72d. Các tổng cố định, baseline riêng mỗi nhánh, snapshot Accuracy và bộ đệm JSON chiếm phần RAM bổ sung. Thời gian thực thi trên bo của bản mới chưa được đo.
+- Mục tiêu thực nghiệm **MAE < 0,010°**, **RMSE < 0,015°** và **sai số tuyệt đối cực đại < 0,030°** cần xác nhận bằng phép đo cùng TOPCON GM-55. Kiểm thử tổng hợp chỉ xác nhận hệ quy chiếu và phép tính.
+
+## Kết quả của phiên 227d72d và các đối chứng trước đó
+
+### Nguyên nhân và hồi quy
 
 | Triệu chứng | Nguyên nhân tìm thấy trong mã | Thay đổi và kiểm thử |
 |---|---|---|

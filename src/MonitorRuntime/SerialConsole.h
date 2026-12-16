@@ -27,6 +27,7 @@ class SerialConsole {
   imu::SampleStatus lastSensor_ = imu::SampleStatus::Offline;
   imu::CalibrationState lastCalibration_ = imu::CalibrationState::Idle;
   ReferenceState lastReference_ = ReferenceState::Idle;
+  imu::BaselineState lastBaseline_ = imu::BaselineState::Idle;
   uint8_t lastAlert_ = 0;
 };
 

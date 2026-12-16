@@ -58,22 +58,126 @@ void InclinationPipeline::reset() {
   resetFusion();
 }
 
-bool InclinationPipeline::setBaseline(const InclinationFrame& f, Stage source, bool accelFallback) {
-  if (source >= StageCount || !f.stable || f.states[source] != StageState::Ready ||
+Angles Baseline::relative(Stage stage, Angles current) const {
+  if (!has(stage)) return {};
+  return {tilt::wrap180(current.roll - angles[stage].roll), current.pitch - angles[stage].pitch,
+          tilt::separation(gravity[stage], tilt::gravityVector(current))};
+}
+
+bool InclinationPipeline::startBaseline(const InclinationFrame& f, int64_t nowUs, Stage source,
+                                        bool accelFallback) {
+  if (capture_.active() || source >= StageCount || f.states[source] != StageState::Ready ||
       !upright(f.stages[source]) || (accelFallback && !accelerometerOnly(source))) return false;
-  baselineAngles_ = f.stages[source];
-  baselineGravity_ = tilt::gravityVector(baselineAngles_);
-  baselineSource_ = source;
-  baselineFallback_ = accelFallback;
-  baselineSet_ = true;
+  captureStages_ = 0;
+  for (uint8_t i = 0; i < StageCount; ++i) {
+    const auto stage = static_cast<Stage>(i);
+    if ((!accelFallback || accelerometerOnly(stage)) && f.states[i] == StageState::Ready &&
+        upright(f.stages[i])) captureStages_ |= stageBit(stage);
+  }
+  captureSource_ = source;
+  captureFallback_ = accelFallback;
+  captureAnchored_ = false;
+  captureDeadlineUs_ = nowUs + int64_t(config::kBaselineCaptureTimeoutMs) * 1000;
+  restartBaselineWindow();
   return true;
 }
 
-void InclinationPipeline::clearBaseline() { baselineSet_ = false; }
+bool InclinationPipeline::cancelBaseline() {
+  if (!capture_.active()) return false;
+  capture_.state = BaselineState::Cancelled;
+  return true;
+}
 
-Angles InclinationPipeline::relativeToBaseline(Angles current) const {
-  return {tilt::wrap180(current.roll - baselineAngles_.roll), current.pitch - baselineAngles_.pitch,
-          tilt::separation(baselineGravity_, tilt::gravityVector(current))};
+void InclinationPipeline::clearBaseline(StageMask affected) {
+  const bool cancelled = cancelBaseline();
+  baseline_.valid &= ~affected;
+  if (!baseline_.valid) {
+    baseline_ = {};
+    if (!cancelled) capture_ = {};
+  }
+}
+
+void InclinationPipeline::restartBaselineWindow() {
+  for (auto& sum : captureSum_) sum = {};
+  captureEvidenceUs_ = 0;
+  capture_ = {BaselineState::WaitingStable, 0};
+}
+
+bool InclinationPipeline::finishBaseline(int64_t nowUs) {
+  Baseline next;
+  next.source = captureSource_;
+  next.accelFallback = captureFallback_;
+  next.capturedUs = nowUs;
+  const double inverse = 1.0 / capture_.accepted;
+  for (uint8_t i = 0; i < StageCount; ++i) {
+    const auto stage = static_cast<Stage>(i);
+    if (!(captureStages_ & stageBit(stage))) continue;
+    const auto& sum = captureSum_[i];
+    const Vec3 vector{float(sum.gx * inverse), float(sum.gy * inverse), float(sum.gz * inverse)};
+    const float norm = magnitude(vector);
+    const Angles angles{tilt::wrap180(sum.firstRoll + float(sum.rollDelta * inverse)),
+                        float(sum.pitch * inverse), float(sum.tilt * inverse)};
+    if (!isfinite(norm) || norm < 0.95f || !upright(angles) ||
+        !isfinite(angles.tilt) || angles.tilt < 0 || angles.tilt > 180) return false;
+    next.gravity[i] = {vector.x / norm, vector.y / norm, vector.z / norm};
+    next.angles[i] = angles;
+    next.valid |= stageBit(stage);
+  }
+  baseline_ = next;
+  return true;
+}
+
+void InclinationPipeline::updateBaseline(const InclinationFrame& frame,
+                                         const BaselineObservation& obs, int64_t nowUs) {
+  if (!capture_.active()) return;
+  if (nowUs >= captureDeadlineUs_) {
+    capture_.state = BaselineState::Timeout;
+    return;
+  }
+  if (capture_.accepted && (frame.dynamic || frame.unsuitablePose || obs.saturated ||
+                           nowUs - captureEvidenceUs_ > config::kBaselineMaxUnobservedUs))
+    restartBaselineWindow();
+  if (!obs.usable) return;
+
+  // Keep the original capture direction even after discarding a window affected by motion.
+  const bool moving = obs.gyroConfirmed ? magnitude(obs.gyro) > config::kBaselineRateDps :
+                      captureAnchored_ && magnitude(subtract(obs.gyro, captureGyro_)) > config::kBaselineRateDps;
+  if (moving || (captureAnchored_ &&
+                 magnitude(subtract(obs.gravity, captureGravity_)) > config::kBaselineGravityChange)) {
+    if (capture_.accepted) restartBaselineWindow();
+    return;
+  }
+  captureEvidenceUs_ = nowUs;
+  if (!frame.stable) return;
+
+  for (uint8_t i = 0; i < StageCount; ++i)
+    if ((captureStages_ & stageBit(static_cast<Stage>(i))) &&
+        (frame.states[i] != StageState::Ready || !upright(frame.stages[i]) ||
+         !isfinite(frame.stages[i].tilt))) return;
+
+  if (!captureAnchored_) {
+    captureAnchored_ = true;
+    captureGravity_ = obs.gravity;
+    captureGyro_ = obs.gyro;
+  }
+  for (uint8_t i = 0; i < StageCount; ++i) {
+    if (!(captureStages_ & stageBit(static_cast<Stage>(i)))) continue;
+    const auto a = frame.stages[i];
+    auto& sum = captureSum_[i];
+    if (!capture_.accepted) sum.firstRoll = a.roll;
+    const auto gravity = tilt::gravityVector(a);
+    sum.rollDelta += tilt::wrap180(a.roll - sum.firstRoll);
+    sum.pitch += a.pitch;
+    sum.tilt += a.tilt;
+    sum.gx += gravity.x;
+    sum.gy += gravity.y;
+    sum.gz += gravity.z;
+  }
+  capture_.state = BaselineState::Collecting;
+  if (++capture_.accepted == config::kBaselineCaptureSamples) {
+    if (finishBaseline(nowUs)) capture_.state = BaselineState::Complete;
+    else restartBaselineWindow();
+  }
 }
 
 void InclinationPipeline::evaluateStationary(Vec3 direction, Vec3 gyro, bool confirmed, bool valid) {
@@ -92,11 +196,10 @@ void InclinationPipeline::evaluateStationary(Vec3 direction, Vec3 gyro, bool con
   }
 }
 
-InclinationFrame InclinationPipeline::update(const Sample& s, const CalibrationData& c, Stage selected) {
+InclinationFrame InclinationPipeline::measure(const Sample& s, const CalibrationData& c,
+                                              BaselineObservation& observation) {
   InclinationFrame out;
-  out.baselineSet = baselineSet_;
-  out.baselineSource = baselineSource_;
-  out.baselineFallback = baselineSet_ && baselineFallback_;
+  observation.saturated = s.status == SampleStatus::Saturated || s.status == SampleStatus::GyroSaturated;
   if (!hasAcceleration(s.status)) {
     if (s.status == SampleStatus::Saturated)
       for (auto& state : out.states) state = StageState::InvalidAcceleration;
@@ -153,8 +256,11 @@ InclinationFrame InclinationPipeline::update(const Sample& s, const CalibrationD
   const Vec3 gyro = settings_.mounting.apply(c.gyroConfirmed ? subtract(s.gyroDps, c.gyroBiasDps) : s.gyroDps);
   const bool gyroValid = s.status == SampleStatus::Valid && finite(gyro);
   const float invNorm = trustworthy ? 1.0f / norm : 0.0f;
-  evaluateStationary({a.x * invNorm, a.y * invNorm, a.z * invNorm}, gyro, c.gyroConfirmed,
-                     trustworthy && gyroValid);
+  observation.gravity = {a.x * invNorm, a.y * invNorm, a.z * invNorm};
+  observation.gyro = gyro;
+  observation.usable = trustworthy && gyroValid;
+  observation.gyroConfirmed = c.gyroConfirmed;
+  evaluateStationary(observation.gravity, gyro, c.gyroConfirmed, observation.usable);
   out.stable = stationarySamples_ >= config::kBaselineStableSamples;
 
   const auto fusionState = !c.gyroConfirmed ? StageState::WaitingForGyro
@@ -196,16 +302,30 @@ InclinationFrame InclinationPipeline::update(const Sample& s, const CalibrationD
     lastFusionGravityUs_ = 0;
   }
 
-  if (baselineSet_ && selected < StageCount && out.states[selected] == StageState::Ready &&
-      trustworthy && upright(out.stages[selected])) out.relative = relativeToBaseline(out.stages[selected]);
-  if (baselineSet_ && out.ready) {
+  return out;
+}
+
+InclinationFrame InclinationPipeline::update(const Sample& s, const CalibrationData& c, Stage selected) {
+  BaselineObservation observation;
+  auto out = measure(s, c, observation);
+  updateBaseline(out, observation, s.timeUs);
+  out.baselineCapture = capture_;
+  out.baselineStages = baseline_.valid;
+  out.baselineSet = baseline_.valid != 0;
+  out.baselineSource = baseline_.source;
+  out.baselineFallback = out.baselineSet && baseline_.accelFallback;
+  if (baseline_.has(selected) && out.states[selected] == StageState::Ready &&
+      !out.dynamic && !out.unsuitablePose && upright(out.stages[selected]))
+    out.relative = baseline_.relative(selected, out.stages[selected]);
+  if (baseline_.has(Final) && out.ready) {
     const auto final = out.stages[Final];
+    const auto reference = baseline_.angles[Final];
     const float threshold = settings_.thresholdDeg;
     out.alertReady = isfinite(threshold) && threshold > 0;
     if (out.alertReady) {
-      if (fabsf(tilt::wrap180(final.roll - baselineAngles_.roll)) >= threshold) out.alertAxes |= 1;
-      if (fabsf(final.pitch - baselineAngles_.pitch) >= threshold) out.alertAxes |= 2;
-      if (fabsf(final.tilt - baselineAngles_.tilt) >= threshold) out.alertAxes |= 4;
+      if (fabsf(tilt::wrap180(final.roll - reference.roll)) >= threshold) out.alertAxes |= 1;
+      if (fabsf(final.pitch - reference.pitch) >= threshold) out.alertAxes |= 2;
+      if (fabsf(final.tilt - reference.tilt) >= threshold) out.alertAxes |= 4;
     }
   }
   return out;

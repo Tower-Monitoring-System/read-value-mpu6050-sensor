@@ -33,6 +33,9 @@ constexpr float kCalibrationReferenceC = 25.0f;
 constexpr float kLevelReferenceChord = 0.174f; // About 10 degrees as a fixture sanity check.
 constexpr float kCalibrationAccelSdG = 0.008f, kCalibrationGyroSdDps = 0.20f;
 constexpr unsigned kBaselineStableSamples = 15;
+constexpr uint32_t kBaselineCaptureSamples = 250;
+constexpr uint32_t kBaselineCaptureTimeoutMs = 15000;
+constexpr int64_t kBaselineMaxUnobservedUs = 500000;
 constexpr float kBaselineGravityChange = 0.0105f;
 constexpr float kBaselineRateDps = 0.8f;
 constexpr int64_t kReconnectUs = 1000000;

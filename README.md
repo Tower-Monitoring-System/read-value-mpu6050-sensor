@@ -17,7 +17,9 @@ Mở Serial Monitor ở **115200 baud**, chọn **Newline**, gửi **WIFI**, nh�
 - Giữ IMU đứng yên khi boot hoặc khi nhấn **Calibrate**. Đồng hồ 120 giây bắt đầu ở khung hợp lệ đầu tiên. 2.000 mẫu tĩnh cần khoảng 40 giây ở 50 Hz. Các khoảng gián đoạn tối đa 80 ms và tối đa 5 khung mất mỗi cửa sổ 50 mẫu được bỏ qua. Chuyển động thật hoặc độ nhiễu vượt ngưỡng làm kiểm tra tĩnh bắt đầu lại. Dashboard và API phân biệt lỗi bus, khung mất, norm trọng lực, nhiễu và bias ngoài miền. Có thể nhấn **Calibrate** lại sau timeout.
 - Calibrate gyro ở bất kỳ tư thế tĩnh được hỗ trợ. Bias của phiên trước trong NVS được đánh dấu chưa xác nhận cho tới khi thu lại dữ liệu tĩnh của phiên mới. Hệ số gia tốc đã xác nhận được nạp ngay. Nhiệt độ die thực tế được ghi cùng với bias. Nhiệt độ tham chiếu theo bài báo là 25 °C.
 - Nhập **ACC bx by bz sx sy sz** để lưu hệ số gia tốc đã kiểm chứng. Với gá chuẩn sáu mặt, cho mỗi trục tính **offset = (plus + minus)/2** và **scale = 2/(plus − minus)** từ trung bình ±1 g trong hệ trục cảm biến. **ACC LEVEL** chỉ dùng khi dụng cụ độc lập xác nhận mặt phẳng ngang và +Z của hệ công trình hướng lên. Lệnh này lấy offset theo vector chuẩn, giữ scale và xóa baseline cũ khi hoàn tất. Cấu hình **kMountingX/Y/Z** dùng các chỉ số trục ký dấu của cảm biến, ví dụ **2, −1, 3** cho phép quay đúng hệ tay phải.
-- **Set baseline** chụp tư thế từ nhánh đang chọn khi mẫu mới và ổn định. Nếu gyro chưa xác nhận, người dùng xác nhận baseline **accelerometer only** trước khi lưu. Khi đang xem nhánh fusion chưa sẵn sàng, phương án dự phòng dùng nhánh Calibrated. Baseline giữ góc, vector trọng lực và tên nguồn khi đổi nhánh. Góc tương đối Z là góc giữa hai vector trọng lực. Giá trị tuyệt đối giữ nguyên.
+- **Set baseline** khởi động thu **250 khung tĩnh chung** cho các nhánh đang sẵn sàng, khoảng 5 giây nếu dữ liệu liên tục. Dashboard báo tiến độ trong tối đa 15 giây. Mẫu lỗi ngắn được bỏ qua. Nếu phát hiện chuyển động, firmware bỏ phần tích lũy và chờ trở lại tư thế ban đầu. Kết quả mới chỉ được ghi khi đủ khung. **Cancel baseline** hoặc hết hạn giữ lại baseline cũ.
+- Nếu gyro chưa xác nhận, cần kết thúc hoặc hủy phiên hiệu chuẩn đang chạy rồi xác nhận baseline **accelerometer only**. Khi đang xem nhánh fusion, phương án này lấy Calibrated làm nguồn và chỉ lưu các nhánh gia tốc đã sẵn sàng. Mỗi nhánh có góc và vector trọng lực tham chiếu riêng. Đổi nhánh sử dụng baseline của nhánh đó. Góc tương đối Z là góc giữa hai vector trọng lực, còn góc tuyệt đối giữ nguyên.
+- Accuracy Test khóa các lệnh đặt/xóa baseline. Đổi DLPF hoặc cấu hình lọc làm mất hiệu lực baseline. Hiệu chuẩn gyro mới làm mất hiệu lực các baseline fusion, còn đổi hệ số gia tốc làm mất hiệu lực các nhánh đã dùng hệ số cũ.
 
 ## Bảy chế độ đo
 
@@ -37,18 +39,19 @@ Các nhánh Paper Small-angle, Median Hybrid và Temperature Hybrid được g�
 
 ## Accuracy Test
 
-Nhập các góc từ dụng cụ tham chiếu độc lập. Nếu nhập đủ roll/pitch, có thể để trống Z để suy ra bằng hình học. Nếu có cả ba, Z nhập phải phù hợp trong 0,10°. Một kênh thiếu tham chiếu hiển thị **N/A** cho sai số. Bỏ trống tất cả để đo độ ổn định.
+Nhập góc chuẩn độc lập từ **TOPCON GM-55**. Accuracy Test mặc định dùng **Relative** khi đã có baseline và **Absolute** khi chưa có. Chế độ và bản chụp baseline được cố định khi phiên bắt đầu. Trong Relative, nhập độ thay đổi X/Y có dấu và Z là góc giữa hai hướng trọng lực chuẩn. Khi để trống Z, sai số Z hiện **N/A**, trừ khi API nhận đủ X/Y và roll/pitch của tư thế ban đầu từ TOPCON để suy ra Z. Trong Absolute, có thể suy ra Z từ roll/pitch chuẩn tuyệt đối. Nếu có đủ hình học độc lập, Z nhập trực tiếp phải phù hợp trong 0,10°. Bỏ trống cả ba để đo độ ổn định.
 
-Phiên đo chờ 5 giây rồi thu 30 hoặc 60 giây. Firmware tính trên luồng 50 Hz và chỉ nhận timestamp mà mọi nhánh tham gia đều sẵn sàng. Nếu phiên bắt đầu khi gyro chưa xác nhận, bốn nhánh gia tốc tham gia cố định. Đổi nhánh xem trong lúc đo giữ nguyên cấu hình phiên. **Download JSON** sau khi kết thúc để lưu MAE, RMSE, sai số tuyệt đối cực đại, bias, SD, peak-to-peak, drift và số mẫu theo từng trục và bộ lọc.
+Phiên đo chờ 5 giây rồi thu 30 hoặc 60 giây từ luồng 50 Hz trên các timestamp sẵn sàng chung. Relative chỉ đánh giá nhánh có baseline cùng phiên chụp. Nếu nhánh đang chọn thiếu baseline, lệnh Relative báo lỗi và cần chọn nhánh đã có baseline hoặc chụp lại. **Download JSON** lưu chế độ đo, tham chiếu độc lập, góc và vector baseline, số mẫu và thống kê theo từng nhánh.
 
 ## Serial và kiểm thử
 
 | Lệnh | Tác dụng |
 |---|---|
 | H, DEV, REL | Trợ giúp, log chi tiết, log vận hành |
-| 0 hoặc T 0.1 0, X | Thử 60 giây với góc chuẩn; dừng thử |
+| 0 hoặc T 0.1 0, X | Thử 60 giây theo chế độ mặc định với góc chuẩn hoặc dừng thử |
+| T ABS 0.1 0 hoặc T REL 0.1 0 0.1 | Chọn Absolute hoặc Relative. Số cuối là Z chuẩn tùy chọn |
 | G, C | Bắt đầu hoặc hủy hiệu chuẩn gyro |
-| B, B ACC, U | Đặt baseline, xác nhận baseline chỉ gia tốc, xóa baseline |
+| B, B ACC, B CANCEL, U | Chụp baseline, xác nhận baseline chỉ gia tốc, hủy chụp hoặc xóa baseline |
 | ACC LEVEL hoặc ACC bx by bz sx sy sz | Đo offset trên gá ngang độc lập hoặc nhập hệ số đã kiểm chứng |
 | I, R | Thử kết nối lại, đặt lại thống kê |
 | D 0 hoặc D 1, M 0…6 | Tắt/bật DLPF, chọn chế độ đo |
