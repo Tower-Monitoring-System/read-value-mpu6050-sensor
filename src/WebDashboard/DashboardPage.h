@@ -113,7 +113,6 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere}.testSummary{margin:8px 0}.t
         <label class="field">Ref. total (°)<input id="refZ" type="number" min="0" max="180" step="any" placeholder="Derived"></label>
         <label class="field">Duration<select id="duration"><option value="30">30 s</option><option value="60" selected>60 s</option></select></label>
       </div>
-      <p class="muted">Use a separate reference instrument or leave the angles blank for a stability test.</p>
       <div class="toolbar"><button id="startTest" class="primary" type="submit">Start test</button>
         <button id="stopTest" type="button" data-action="reference-stop">Stop test</button>
         <button id="resetTest" type="button" data-action="reference-reset">Reset results</button>
