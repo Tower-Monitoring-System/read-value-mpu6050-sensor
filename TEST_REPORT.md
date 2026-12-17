@@ -1,5 +1,28 @@
 # Báo cáo kỹ thuật MPU6050
 
+## Benchmark đối chứng TOPCON GM-55 tổng hợp
+
+**SIMULATED — NOT EXPERIMENTAL TOPCON GM-55 DATA**
+
+Chạy seed **302055**, ở cadence firmware **50 Hz**, với reference toán học độc lập. Mỗi lượt hiệu chuẩn bằng dữ liệu sáu mặt và dữ liệu gyro riêng. Baseline của từng nhánh thu 250 mẫu tĩnh ở tư thế **+0,40°/−0,25°**. Mỗi tư thế có 5 giây ổn định và cửa sổ đo 2 giây. Kịch bản lý tưởng và kịch bản tĩnh có nhiễu đều dùng 13 tư thế × 5 lần lặp. Ba tư thế bổ sung tạo 15 cặp riêng. [Giao thức và lệnh chạy](benchmarks/topcon/README.md)
+
+Giá trị dưới đây là **MAE / RMSE / Max Error của Z**, tính bằng độ, trên **65 cặp tĩnh có nhiễu**. PASS yêu cầu đủ 65 cặp và đạt cả ba ngưỡng trên cả X, Y, Z. Bảng đầy đủ từng trục nằm trong `summary.md` và `metrics.json` do benchmark sinh ra.
+
+| Nhánh | Z tuyệt đối | Z tương đối | Tuyệt đối | Tương đối |
+|---|---:|---:|---|---|
+| Raw accelerometer | 0,31074 / 0,35659 / 0,52199 | 0,00908 / 0,01167 / 0,03759 | FAIL | FAIL |
+| Calibrated | 0,02720 / 0,03353 / 0,08085 | 0,00649 / 0,00757 / 0,01522 | FAIL | PASS |
+| Complementary | 0,02807 / 0,03274 / 0,05439 | 0,01259 / 0,01499 / 0,03044 | FAIL | FAIL |
+| Kalman Standalone | 0,02385 / 0,02792 / 0,04587 | 0,00474 / 0,00555 / 0,01349 | FAIL | PASS |
+| Complementary + Kalman | 0,02802 / 0,03266 / 0,05389 | 0,01341 / 0,01585 / 0,03181 | FAIL | FAIL |
+| Moving Average | 0,02394 / 0,02797 / 0,04596 | 0,00488 / 0,00569 / 0,01333 | FAIL | PASS |
+| Hybrid Final | 0,02797 / 0,03260 / 0,05343 | 0,01420 / 0,01668 / 0,03402 | FAIL | FAIL |
+
+- **Ca lý tưởng** đạt các ngưỡng cho cả bảy nhánh, ở cả hai hệ quy chiếu. Trong ca có nhiễu, Hybrid Final có SD Z tương đối gộp trong từng cửa sổ tĩnh **0,00420°**, so với **0,01635°** của Kalman Standalone. Khi có rung, RMSE Z tương đối theo mẫu lần lượt là **0,01338°** và **0,13194°**. Độ tản trong cửa sổ và sai số giữa các tư thế là hai đại lượng riêng.
+- **Ca động 0,5°** với xung gia tốc tuyến tính cho t90 roll của Hybrid Final khoảng **1,021 s**, với overshoot **0,02461°**. Cửa sổ 5 s chưa xác lập ổn định trong dải ±2% suốt 0,5 s liên tục cho bất kỳ nhánh nào. Ramp nhiệt 120 s ghi xu hướng sai số Z tương đối của Hybrid Final khoảng **−0,805°/giờ** trên đoạn mô phỏng, dùng hệ số nhiệt minh họa.
+- **Toàn dải** cho đủ 10/10 cặp pitch và Z ở mọi nhánh. Roll có 8/10 cặp vì hai tư thế cực pitch. CPU Windows GCC 16.2.0 đo khoảng **0,85 µs** trung bình cho một lượt cập nhật cả bảy nhánh. Các kích thước host lần lượt là **1.016 byte** cho pipeline, **212 byte** cho frame và **1.752 byte** cho hiệu chuẩn.
+- **Kiểm chứng** chạy toàn bộ benchmark, sáu bài test benchmark riêng, 14 nhóm DSP/baseline/Accuracy cùng driver, runtime và dashboard. Benchmark nằm ngoài sketch và thư mục mã sản xuất. Độ chính xác của gá, cảm biến thật và bộ đo TOPCON cần đối chứng đồng bộ qua replay. [Đề xuất tích hợp Node](NODE_INTEGRATION.md)
+
 ## Đo toàn dải tư thế bằng hướng trọng lực
 
 **Nguyên nhân.** Bản Euler `ba94035` chặn tiến trình lọc khi `|roll| ≥ 90°` hoặc `|pitch| ≥ 80°`. Giới hạn này cũng chặn baseline, góc tương đối, Accuracy và cảnh báo ở tư thế hợp lệ. Trên cùng lưới mô phỏng 72 tư thế, bản Euler chỉ hiển thị Hybrid Final và chụp đủ bảy baseline ở **9/72** tư thế. Ánh xạ trục đúng giải quyết trường hợp mặt phẳng công trình đang ngang nhưng MPU6050 được gắn đứng, nằm ngang bên hoặc lắp ngược. Một ánh xạ cố định vẫn cần cho phép công trình đo ở góc thật ngoài miền cũ.
