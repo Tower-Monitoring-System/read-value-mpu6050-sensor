@@ -83,6 +83,7 @@ void SerialConsole::parse() {
   if (parseWifi()) return;
   Command c{};
   int setting = 0, window = 0;
+  float q = 0, r = 0;
   char extra;
   if (!strcmp(line_, "H")) { help(); return; }
   if (!strcmp(line_, "DEV") || !strcmp(line_, "REL")) {
@@ -109,16 +110,15 @@ void SerialConsole::parse() {
              setting >= 0 && setting < imu::StageCount) {
     c.action = Action::Select;
     c.argument = setting;
-  } else if (sscanf(line_, "F %f %f %f %d %f %c", &c.filters.alpha, &c.filters.standaloneRoll.q,
-                    &c.filters.standaloneRoll.r,
+  } else if (sscanf(line_, "F %f %f %f %d %f %c", &c.filters.alpha, &q, &r,
                     &window, &c.filters.thresholdDeg, &extra) == 5 &&
              isfinite(c.filters.alpha) && c.filters.alpha >= 0 && c.filters.alpha < 1 &&
-             c.filters.standaloneRoll.valid() &&
+             q >= 0 && config::gravityNoiseFromDegrees(q, r).valid() &&
              isfinite(c.filters.thresholdDeg) && c.filters.thresholdDeg > 0 &&
              window > 0 && static_cast<size_t>(window) <= config::kMovingAverageSize) {
     c.action = Action::FilterParameters;
     c.filters.window = window;
-    c.filters.standalonePitch = c.filters.hybridRoll = c.filters.hybridPitch = c.filters.standaloneRoll;
+    c.filters.standalone = c.filters.hybrid = config::gravityNoiseFromDegrees(q, r);
   } else if (sscanf(line_, "ACC %f %f %f %f %f %f %c", &c.accel.offsetG.x, &c.accel.offsetG.y,
                     &c.accel.offsetG.z, &c.accel.scale.x, &c.accel.scale.y, &c.accel.scale.z,
                     &extra) == 6 && c.accel.valid()) {
@@ -215,7 +215,7 @@ void SerialConsole::poll() {
     }
     Serial.printf("us=%lld seq=%lu rawcounts Ax/Ay/Az/Gx/Gy/Gz=%d,%d,%d,%d,%d,%d "
                   "accXY=%.*f,%.*f compXYZ=%.*f,%.*f,%.*f K=%.*f MA=%.*f T=%.*f "
-                  "cal=%s jitterUs=%ld status=%s flags=%u%u%u%u\n",
+                  "cal=%s jitterUs=%ld status=%s flags=%u%u%u\n",
                   static_cast<long long>(sample.timeUs), static_cast<unsigned long>(sample.sequence),
                   sample.counts[0], sample.counts[1], sample.counts[2],
                   sample.counts[4], sample.counts[5], sample.counts[6],
@@ -223,7 +223,7 @@ void SerialConsole::poll() {
                   p, angles.stages[imu::Hybrid].tilt, p, angles.stages[imu::Final].tilt,
                   p, valid ? sample.temperatureC : NAN, calibrationStatus(data_.calibrationState),
                   static_cast<long>(data_.jitterUs), sampleStatus(sample.status),
-                  angles.gap, angles.dynamic, angles.unsuitablePose, angles.gyroPrediction);
+                  angles.gap, angles.dynamic, angles.gyroPrediction);
   } else {
     Serial.printf("n=%lu dropped=%lu deadline=%lu i2c=%lu P95/P99=%lu/%lu us heap=%lu stack=%lu B\n",
                   static_cast<unsigned long>(data_.accepted), static_cast<unsigned long>(data_.dropped),

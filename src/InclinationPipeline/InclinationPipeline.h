@@ -10,11 +10,14 @@ namespace imu {
 
 enum Stage : uint8_t { Raw, Calibrated, Complementary, StandaloneKalman, Hybrid, MovingAverage, Final, StageCount };
 enum class StageState : uint8_t {
-  SensorUnavailable, InvalidAcceleration, WaitingForGyro, InvalidGyro, Dynamic, Pose,
+  SensorUnavailable, InvalidAcceleration, WaitingForGyro, InvalidGyro, Dynamic,
   Gap, WarmingUp, Ready, Prediction, Partial
 };
+inline bool stageHasOrientation(StageState state) {
+  return state == StageState::Ready || state == StageState::Partial;
+}
 inline bool stageHasData(StageState state) {
-  return state == StageState::Ready || state == StageState::Prediction || state == StageState::Partial;
+  return stageHasOrientation(state) || state == StageState::Prediction;
 }
 inline bool accelerometerOnly(Stage stage) {
   return stage == Raw || stage == Calibrated || stage == StandaloneKalman || stage == MovingAverage;
@@ -36,7 +39,7 @@ struct Baseline {
   bool accelFallback = false;
 
   bool has(Stage stage) const { return (valid & stageBit(stage)) != 0; }
-  Angles relative(Stage stage, Angles current) const;
+  Angles relative(Stage stage, Angles current, Vec3 currentGravity) const;
 };
 
 enum class BaselineState : uint8_t { Idle, WaitingStable, Collecting, Complete, Timeout, Cancelled };
@@ -48,26 +51,31 @@ struct BaselineProgress {
 
 struct FilterSettings {
   float alpha = config::kComplementaryAlpha;
-  config::KalmanParameters standaloneRoll = config::kStandaloneRollKalman;
-  config::KalmanParameters standalonePitch = config::kStandalonePitchKalman;
-  config::KalmanParameters hybridRoll = config::kHybridRollKalman;
-  config::KalmanParameters hybridPitch = config::kHybridPitchKalman;
+  config::KalmanParameters standalone = config::kStandaloneGravityKalman;
+  config::KalmanParameters hybrid = config::kHybridGravityKalman;
   float thresholdDeg = config::kAlertThresholdDeg;
   size_t window = config::kMovingAverageSize;
   tilt::Mounting mounting{config::kMountingX, config::kMountingY, config::kMountingZ};
 };
+static_assert(tilt::Mounting{config::kMountingX, config::kMountingY, config::kMountingZ}.valid(),
+              "Mounting must be a right-handed signed axis permutation");
 
 struct InclinationFrame {
   Angles stages[StageCount];
+  Vec3 gravity[StageCount];
   StageState states[StageCount]{};
   Angles relative;
-  bool gap = false, dynamic = false, unsuitablePose = false, gyroPrediction = false;
+  bool gap = false, dynamic = false, gyroPrediction = false;
   bool ready = false, alertReady = false, baselineSet = false, stable = false;
   Stage baselineSource = Final;
   bool baselineFallback = false;
   StageMask baselineStages = 0;
   BaselineProgress baselineCapture;
   uint8_t alertAxes = 0;
+
+  bool usable(Stage stage) const {
+    return stage < StageCount && !gap && !dynamic && stageHasOrientation(states[stage]);
+  }
 };
 
 class InclinationPipeline {
@@ -91,7 +99,7 @@ class InclinationPipeline {
   struct Window {
     explicit Window(size_t size) : x(size), y(size), z(size) {}
     void reset() { x.reset(); y.reset(); z.reset(); }
-    Angles update(Angles a);
+    Vec3 update(Vec3 direction);
     MovingAverageFilter x, y, z;
   };
   struct BaselineObservation {
@@ -99,18 +107,13 @@ class InclinationPipeline {
     bool usable = false, gyroConfirmed = false, saturated = false;
   };
   struct BaselineAccumulator {
-    double rollDelta = 0, pitch = 0, tilt = 0, gx = 0, gy = 0, gz = 0;
-    float firstRoll = 0;
+    double gx = 0, gy = 0, gz = 0;
   };
 
   FilterSettings settings_;
-  ComplementaryFilter roll_{settings_.alpha}, pitch_{settings_.alpha};
-  KalmanFilter standaloneRoll_{settings_.standaloneRoll.q, settings_.standaloneRoll.r};
-  KalmanFilter standalonePitch_{settings_.standalonePitch.q, settings_.standalonePitch.r};
-  KalmanFilter hybridRoll_{settings_.hybridRoll.q, settings_.hybridRoll.r};
-  KalmanFilter hybridPitch_{settings_.hybridPitch.q, settings_.hybridPitch.r};
-  Window accelWindow_{settings_.window};
-  MovingAverageFilter finalRoll_{settings_.window}, finalPitch_{settings_.window};
+  ComplementaryFilter complementary_{settings_.alpha};
+  KalmanFilter standalone_{settings_.standalone}, hybrid_{settings_.hybrid};
+  Window accelWindow_{settings_.window}, finalWindow_{settings_.window};
   Baseline baseline_;
   BaselineProgress capture_;
   BaselineAccumulator captureSum_[StageCount];
@@ -124,7 +127,6 @@ class InclinationPipeline {
   bool haveSample_ = false, captureFallback_ = false, captureAnchored_ = false;
 
   void resetFusedOrientation();
-  void resetFinalWindow();
   void evaluateStationary(Vec3 a, Vec3 gyro, bool gyroConfirmed, bool valid);
   InclinationFrame measure(const Sample& sample, const CalibrationData& calibration,
                            BaselineObservation& observation);

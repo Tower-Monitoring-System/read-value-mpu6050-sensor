@@ -108,8 +108,8 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere}.testSummary{margin:8px 0}.t
     <h2>Accuracy test</h2>
     <form id="accuracyForm">
       <div class="referenceInputs">
-        <label class="field">Ref. roll (°)<input id="refX" type="number" min="-75" max="75" step="any"></label>
-        <label class="field">Ref. pitch (°)<input id="refY" type="number" min="-75" max="75" step="any"></label>
+        <label class="field">Ref. roll (°)<input id="refX" type="number" min="-180" max="180" step="any"></label>
+        <label class="field">Ref. pitch (°)<input id="refY" type="number" min="-90" max="90" step="any"></label>
         <label class="field">Ref. total (°)<input id="refZ" type="number" min="0" max="180" step="any" placeholder="Derived"></label>
         <label class="field">Duration<select id="duration"><option value="30">30 s</option><option value="60" selected>60 s</option></select></label>
       </div>
@@ -271,10 +271,11 @@ function accuracy(test) {
   text('testStatus',test.status === 'Idle' ? 'Idle · ' + label : test.status + ' · ' + label + ' · ' +
     format(test.elapsed,1) + ' / ' + test.duration + ' s · ' + test.count + ' / ' + test.observed + ' valid');
   if (!running) {
-    const limit = mode === 'relative' ? 180 : 75;
-    for (const id of ['refX','refY']) { $(id).min = -limit; $(id).max = limit; }
-    $('refZ').placeholder = mode === 'relative' ? 'Optional TOPCON Z' : 'Derived';
-    $('refZ').title = mode === 'relative'
+    const relative = test.defaultMode === 'relative';
+    const limit = relative ? 180 : 90;
+    $('refY').min = -limit; $('refY').max = limit;
+    $('refZ').placeholder = relative ? 'Optional TOPCON Z' : 'Derived';
+    $('refZ').title = relative
       ? 'Enter the relative spatial angle from TOPCON. A blank Z leaves its error metrics unavailable.'
       : 'A blank Z can be derived from independent absolute roll and pitch.';
   }

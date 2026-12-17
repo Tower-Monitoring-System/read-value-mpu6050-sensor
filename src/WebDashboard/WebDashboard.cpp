@@ -77,7 +77,6 @@ void WebDashboard::snapshot() {
   const bool valid = fresh && imu::hasAcceleration(s.sample.status);
   const char* status = fresh ? sampleStatus(s.sample.status) : "Data stale";
   if (valid && s.angles.dynamic) status = "Dynamic acceleration";
-  if (valid && s.angles.unsuitablePose) status = "Mounting out of range";
 
   Json j(payload_, sizeof(payload_));
   j.add("{\"status\":\"%s\",\"seq\":%lu,\"timeUs\":%lld,\"nominalHz\":%.4g,\"actualHz\":",
@@ -93,7 +92,7 @@ void WebDashboard::snapshot() {
   const auto capture = s.angles.baselineCapture;
   const bool testing = s.reference.state == ReferenceState::Settling || s.reference.state == ReferenceState::Recording;
   const bool baselineReady = valid && !s.calibrating && !capture.active() && !testing &&
-                             s.angles.states[baselineStage] == imu::StageState::Ready;
+                             s.angles.usable(baselineStage);
   j.add(",\"baselineAvailable\":"); j.flag(baselineReady);
   j.add(",\"baselineConfirmation\":"); j.flag(baselineReady && !s.gyroConfirmed);
   j.add(",\"baselineSource\":\"%s\",\"baselineFallback\":", kStageNames[s.angles.baselineSource]);
@@ -141,9 +140,8 @@ void WebDashboard::snapshot() {
   j.add(",\"calibrationReferenceC\":"); j.number(config::kCalibrationReferenceC);
   j.add(",\"biasTemperatureC\":"); j.number(s.biasTemperatureC);
   j.add(",\"accuracyAvailable\":");
-  j.flag(valid && s.connected && !calibrating && !capture.active() && !s.angles.dynamic && !s.angles.unsuitablePose &&
-         (!s.angles.baselineSet || selectedHasBaseline) &&
-         s.angles.states[s.stage] == imu::StageState::Ready);
+  j.flag(valid && s.connected && !calibrating && !capture.active() && !testing &&
+         (!s.angles.baselineSet || selectedHasBaseline) && s.angles.usable(s.stage));
   j.add(",\"calibrationIssue\":\"%s\",\"calibrationCounts\":[",
         calibrationIssue(s.calibrationIssues.last));
   for (unsigned i = 1; i < static_cast<unsigned>(imu::CalibrationIssue::Count); ++i) {
@@ -170,7 +168,7 @@ void WebDashboard::snapshot() {
         "\"calibration\":\"%s\",\"duration\":%u,\"observed\":%lu,\"count\":%lu,\"reference\":",
         referenceStatus(r.state), unsigned(r.stage), kStageNames[r.stage], unsigned(r.dlpf),
         calibrationStatus(r.calibration), r.settings.seconds, static_cast<unsigned long>(r.observed),
-        static_cast<unsigned long>(selectedMetrics[0].count));
+        static_cast<unsigned long>(selectedMetrics[2].count));
   j.angles(r.settings.angles);
   j.add(",\"mode\":\"%s\",\"defaultMode\":\"%s\",\"topconOrigin\":",
         accuracyModeName(r.settings.mode), s.angles.baselineSet ? "relative" : "absolute");
@@ -199,7 +197,7 @@ void WebDashboard::snapshot() {
   j.add(",\"withReference\":"); j.flag(r.settings.withReference);
   j.add(",\"accelConfirmed\":"); j.flag(r.accelConfirmed);
   j.add(",\"gyroConfirmed\":"); j.flag(r.gyroConfirmed);
-  j.add(",\"measurementValid\":"); j.flag(selectedMetrics[0].count > 0);
+  j.add(",\"measurementValid\":"); j.flag(selectedMetrics[2].count > 0);
   j.add(",\"startUs\":%lld,\"recordFromUs\":%lld,\"endUs\":%lld,\"elapsed\":",
         static_cast<long long>(r.startUs), static_cast<long long>(r.recordFromUs),
         static_cast<long long>(r.endUs));
@@ -279,7 +277,7 @@ void WebDashboard::control() {
     }
     if (!valid) {
       server_.send(400, "application/json", "{\"id\":null,\"status\":\"rejected\","
-                   "\"reason\":\"Use roll/pitch within ±75° and total within 0–180°; supplied angles must agree\"}");
+                   "\"reason\":\"Invalid reference angles, duration, or measurement mode\"}");
       return;
     }
   } else if (action == "dlpf-off" || action == "dlpf-on") {

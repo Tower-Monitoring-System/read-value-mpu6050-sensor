@@ -6,7 +6,7 @@
 
 namespace config {
 
-constexpr int kSda = 18, kScl = 19; // SDA 21, SCL 22 & SDA 18, SCL 19
+constexpr int kSda = 18, kScl = 19;
 constexpr uint8_t kMpuAddress = 0; // Detect 0x68 then 0x69. Set an explicit address if both are wired.
 constexpr uint32_t kI2cHz = 400000; // Use 100000 for a slower communication test.
 constexpr uint16_t kI2cTimeoutMs = 4;
@@ -16,18 +16,20 @@ constexpr float kSampleRateHz = 1000000.0f / kSampleIntervalUs;
 constexpr int64_t kMaxFusionGapUs = 55000;
 constexpr float kComplementaryAlpha = 0.98f;
 struct KalmanParameters {
-  float q, r; // Q in deg² per nominal sample period, R in deg².
+  float q, r; // Unit gravity tangent variance. Q is per nominal sample period.
   constexpr bool valid() const { return q >= 0 && q <= FLT_MAX && r > 0 && r <= FLT_MAX; }
 };
-constexpr KalmanParameters kKalmanDefaults{0.001f, 0.03f};
-constexpr KalmanParameters kStandaloneRollKalman = kKalmanDefaults;
-constexpr KalmanParameters kStandalonePitchKalman = kKalmanDefaults;
-constexpr KalmanParameters kHybridRollKalman = kKalmanDefaults;
-constexpr KalmanParameters kHybridPitchKalman = kKalmanDefaults;
+constexpr KalmanParameters gravityNoiseFromDegrees(float q, float r) {
+  // A small angular displacement in radians equals its unit-sphere tangent displacement.
+  constexpr float kDeg2ToRad2 = 0.0003046174197867086f;
+  return {q * kDeg2ToRad2, r * kDeg2ToRad2};
+}
+constexpr KalmanParameters kStandaloneGravityKalman = gravityNoiseFromDegrees(0.001f, 0.03f);
+constexpr KalmanParameters kHybridGravityKalman = kStandaloneGravityKalman;
 constexpr size_t kMovingAverageSize = 10;
+constexpr float kMovingAverageMinResultant = 0.10f;
 constexpr float kAlertThresholdDeg = 0.30f;
 constexpr float kGravityToleranceG = 0.10f;
-constexpr float kMaxFusionPitchDeg = 80.0f;
 constexpr int8_t kMountingX = 1, kMountingY = 2, kMountingZ = 3;
 constexpr unsigned kCalibrationSamples = 2000;
 constexpr int64_t kCalibrationTimeoutUs = 120000000;
@@ -63,8 +65,7 @@ constexpr uint8_t kApAddress[4] = {192, 168, 4, 1};
 constexpr uint8_t kApChannel = 1, kApMaxClients = 3;
 
 static_assert(kSampleIntervalUs > 0 && kMovingAverageSize > 0, "Invalid sample configuration");
-static_assert(kStandaloneRollKalman.valid() && kStandalonePitchKalman.valid() &&
-              kHybridRollKalman.valid() && kHybridPitchKalman.valid(), "Invalid Kalman Q/R");
+static_assert(kStandaloneGravityKalman.valid() && kHybridGravityKalman.valid(), "Invalid Kalman Q/R");
 static_assert(kDlpf >= 1 && kDlpf <= 6, "Choose an enabled MPU6050 DLPF setting");
 static_assert(kDisplayDecimals <= 6, "Display precision exceeds telemetry precision");
 static_assert(sizeof(kApSsid) >= 2 && sizeof(kApSsid) <= 33, "AP SSID must be 1 to 32 bytes");

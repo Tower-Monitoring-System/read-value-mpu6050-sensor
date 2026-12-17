@@ -4,13 +4,20 @@ namespace imu {
 namespace tilt {
 namespace {
 constexpr float kDegreesPerRadian = 57.29577951308232f;
-}
+constexpr float kMinDirectionLength = 1e-6f;
+constexpr float kRollMinProjection = 1e-4f;
 
-bool Mounting::valid() const {
-  const int a = x < 0 ? -x : x, b = y < 0 ? -y : y, c = z < 0 ? -z : z;
-  if (a < 1 || a > 3 || b < 1 || b > 3 || c < 1 || c > 3 || a == b || a == c || b == c)
-    return false;
-  return (a - b) * (b - c) * (c - a) * x * y * z > 0;
+Vec3 scale(Vec3 v, float k) {
+  return {v.x * k, v.y * k, v.z * k};
+}
+Vec3 cross(Vec3 a, Vec3 b) {
+  return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+} // namespace
+
+Vec3 normalized(Vec3 v) {
+  const float norm = magnitude(v);
+  return isfinite(norm) && norm >= kMinDirectionLength ? scale(v, 1.0f / norm) : Vec3{};
 }
 
 Vec3 Mounting::apply(Vec3 sensor) const {
@@ -32,9 +39,9 @@ Vec3 Mounting::verticalInSensorFrame() const {
 
 Angles fromGravity(Vec3 g) {
   const float length = magnitude(g);
-  if (!finite(g) || !isfinite(length) || length < 1e-6f) return {};
+  if (!isfinite(length) || length < kMinDirectionLength) return {};
   const float yz = hypotf(g.y, g.z);
-  return {yz > length * 1e-6f ? atan2f(g.y, g.z) * kDegreesPerRadian : NAN,
+  return {yz > length * kRollMinProjection ? atan2f(g.y, g.z) * kDegreesPerRadian : NAN,
           atan2f(-g.x, yz) * kDegreesPerRadian,
           atan2f(hypotf(g.x, g.y), g.z) * kDegreesPerRadian};
 }
@@ -46,21 +53,45 @@ Angles paperAxes(Vec3 g) {
 }
 
 Vec3 gravityVector(Angles angles) {
+  if (fabsf(angles.pitch) == 90.0f) return {-copysignf(1.0f, angles.pitch), 0, 0};
   const float roll = angles.roll / kDegreesPerRadian;
   const float pitch = angles.pitch / kDegreesPerRadian;
   const float cosPitch = cosf(pitch);
   return {-sinf(pitch), sinf(roll) * cosPitch, cosf(roll) * cosPitch};
 }
 
-Vec3 eulerRates(float roll, float pitch, Vec3 rate) {
-  const float phi = roll / kDegreesPerRadian, theta = pitch / kDegreesPerRadian;
-  const float cosine = cosf(theta);
-  if (!finite(rate) || !isfinite(phi) || !isfinite(cosine) || fabsf(cosine) < 1e-4f)
-    return {NAN, NAN, NAN};
-  const float s = sinf(phi), c = cosf(phi);
-  const float transverse = s * rate.y + c * rate.z;
-  return {rate.x + sinf(theta) / cosine * transverse,
-          c * rate.y - s * rate.z, transverse / cosine};
+Vec3 rotateGravity(Vec3 gravity, Vec3 bodyRateDps, float seconds) {
+  const float speed = magnitude(bodyRateDps);
+  if (seconds == 0 || speed == 0) return gravity;
+  const float halfAngle = -0.5f * seconds * speed / kDegreesPerRadian;
+  // Body coordinates rotate opposite the gyroscope's rotation in space.
+  const Vec3 q = scale(bodyRateDps, sinf(halfAngle) / speed);
+  const Vec3 t = scale(cross(q, gravity), 2.0f);
+  const Vec3 delta = cross(q, t);
+  const float w = cosf(halfAngle);
+  return normalized({gravity.x + w * t.x + delta.x, gravity.y + w * t.y + delta.y,
+                     gravity.z + w * t.z + delta.z});
+}
+
+Vec3 blendDirections(Vec3 from, Vec3 to, float weight) {
+  if (weight == 0) return from;
+  if (weight == 1) return to;
+  const float dot = from.x * to.x + from.y * to.y + from.z * to.z;
+  if (dot > 0.999f) {
+    // The normalized chord approximates the great-circle arc for small innovations.
+    return normalized({from.x + weight * (to.x - from.x), from.y + weight * (to.y - from.y),
+                       from.z + weight * (to.z - from.z)});
+  }
+  Vec3 normal = cross(from, to);
+  const float sine = magnitude(normal);
+  // Antipodes have no unique great circle. Choose a perpendicular axis to avoid locking in place.
+  if (sine < kMinDirectionLength)
+    normal = cross(from, fabsf(from.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 1, 0});
+  const Vec3 tangent = cross(normalized(normal), from);
+  const float angle = weight * atan2f(sine, dot);
+  const float c = cosf(angle), s = sinf(angle);
+  return normalized({c * from.x + s * tangent.x, c * from.y + s * tangent.y,
+                     c * from.z + s * tangent.z});
 }
 
 Angles fromAxes(float roll, float pitch) {
@@ -70,7 +101,7 @@ Angles fromAxes(float roll, float pitch) {
 
 float separation(Vec3 reference, Vec3 measured) {
   if (!finite(reference) || !finite(measured) ||
-      magnitude(reference) < 1e-6f || magnitude(measured) < 1e-6f) return NAN;
+      magnitude(reference) < kMinDirectionLength || magnitude(measured) < kMinDirectionLength) return NAN;
   const double ax = reference.x, ay = reference.y, az = reference.z;
   const double bx = measured.x, by = measured.y, bz = measured.z;
   const double x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx;

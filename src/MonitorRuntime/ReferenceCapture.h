@@ -55,6 +55,7 @@ class ReferenceCapture {
   ReferenceRecord record_;
   int64_t lastObservedUs_ = 0;
   imu::SignalStatistics axes_[imu::StageCount][3];
+  float rollOrigins_[imu::StageCount]{};
 };
 
 } // namespace monitor

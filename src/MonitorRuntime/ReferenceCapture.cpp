@@ -42,25 +42,29 @@ bool validateReference(ReferenceSettings& settings) {
     return true;
   }
   const bool relative = settings.mode == AccuracyMode::Relative;
-  const float limit = relative ? 180.0f : 75.0f;
   const auto origin = settings.independentOrigin;
   const bool originGiven = !isnan(origin.roll) || !isnan(origin.pitch);
   if (originGiven && (!relative || !isfinite(origin.roll) || !isfinite(origin.pitch) ||
       fabsf(origin.roll) > 180 || fabsf(origin.pitch) > 90)) return false;
   const bool roll = isfinite(a.roll), pitch = isfinite(a.pitch), tilt = isfinite(a.tilt);
   if (isinf(a.roll) || isinf(a.pitch) || isinf(a.tilt) ||
-      (roll && fabsf(a.roll) > limit) || (pitch && fabsf(a.pitch) > limit) ||
+      (roll && fabsf(a.roll) > 180) || (pitch && fabsf(a.pitch) > (relative ? 180 : 90)) ||
       (tilt && (a.tilt < 0 || a.tilt > 180))) return false;
 
   float total = NAN;
-  if (roll && pitch && (!relative || originGiven)) {
-    if (relative) {
-      const imu::Angles current{imu::tilt::wrap180(origin.roll + a.roll), origin.pitch + a.pitch, NAN};
-      if (fabsf(current.pitch) > 90) return false;
-      total = imu::tilt::separation(imu::tilt::gravityVector(origin), imu::tilt::gravityVector(current));
-    } else {
-      total = imu::tilt::fromAxes(a.roll, a.pitch).tilt;
-    }
+  const auto g0 = originGiven ? imu::tilt::gravityVector(origin) : imu::Vec3{};
+  const bool originRollDefined = !originGiven || isfinite(imu::tilt::fromGravity(g0).roll);
+  if (!originRollDefined) settings.angles.roll = NAN;
+  if (relative && originGiven && roll && pitch) {
+    const imu::Angles current{imu::tilt::wrap180(origin.roll + a.roll), origin.pitch + a.pitch, NAN};
+    if (fabsf(current.pitch) > 90) return false;
+    const auto g = imu::tilt::gravityVector(current);
+    if (!isfinite(imu::tilt::fromGravity(g).roll)) settings.angles.roll = NAN;
+    if (originRollDefined && isfinite(settings.angles.roll)) total = imu::tilt::separation(g0, g);
+  } else if (!relative && pitch && (roll || fabsf(a.pitch) == 90)) {
+    const auto geometric = imu::tilt::fromGravity(imu::tilt::gravityVector(a));
+    total = geometric.tilt;
+    if (!isfinite(geometric.roll)) settings.angles.roll = NAN;
   }
   if (isfinite(total)) {
     if (settings.totalInferred) settings.angles.tilt = total;
@@ -68,7 +72,7 @@ bool validateReference(ReferenceSettings& settings) {
   } else {
     settings.totalInferred = false;
   }
-  return roll || pitch || isfinite(settings.angles.tilt);
+  return isfinite(settings.angles.roll) || pitch || isfinite(settings.angles.tilt);
 }
 } // namespace
 
@@ -111,15 +115,15 @@ void ReferenceCapture::update(const imu::InclinationFrame& frame, int64_t nowUs)
   record_.state = ReferenceState::Recording;
   lastObservedUs_ = nowUs;
   ++record_.observed;
-  if (frame.gap || frame.dynamic || frame.unsuitablePose) return;
+  if (frame.gap || frame.dynamic) return;
   imu::Angles values[imu::StageCount];
   const bool relative = record_.settings.mode == AccuracyMode::Relative;
   for (uint8_t i = 0; i < imu::StageCount; ++i) {
     const auto stage = static_cast<imu::Stage>(i);
     if (!(record_.stages & imu::stageBit(stage))) continue;
-    const auto a = relative ? record_.baseline.relative(stage, frame.stages[i]) : frame.stages[i];
-    if (frame.states[i] != imu::StageState::Ready || !isfinite(a.roll) ||
-        !isfinite(a.pitch) || !isfinite(a.tilt)) return;
+    if (!imu::stageHasOrientation(frame.states[i])) return;
+    const auto a = relative ? record_.baseline.relative(stage, frame.stages[i], frame.gravity[i]) : frame.stages[i];
+    if (!isfinite(a.tilt)) return;
     values[i] = a;
   }
   const double t = (nowUs - record_.recordFromUs) * 1e-6;
@@ -127,7 +131,14 @@ void ReferenceCapture::update(const imu::InclinationFrame& frame, int64_t nowUs)
   for (uint8_t i = 0; i < imu::StageCount; ++i) {
     if (!(record_.stages & imu::stageBit(static_cast<imu::Stage>(i)))) continue;
     const auto a = values[i];
-    axes_[i][0].add(a.roll, t, expected.roll);
+    if (isfinite(a.roll)) {
+      auto& stats = axes_[i][0];
+      if (!stats.count()) rollOrigins_[i] = a.roll;
+      // Unwrap locally for dispersion and use the short arc for reference error.
+      const float local = rollOrigins_[i] + imu::tilt::wrap180(a.roll - rollOrigins_[i]);
+      const float reference = local - imu::tilt::wrap180(a.roll - expected.roll);
+      stats.add(local, t, reference);
+    }
     axes_[i][1].add(a.pitch, t, expected.pitch);
     axes_[i][2].add(a.tilt, t, expected.tilt);
   }

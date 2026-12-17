@@ -1,41 +1,37 @@
 #include "KalmanFilter.h"
-#include "../Config.h"
-#include <math.h>
+#include "../TiltCalculator/TiltCalculator.h"
 
 namespace imu {
 
-KalmanFilter::KalmanFilter(float q, float r)
-    : q_(config::kKalmanDefaults.q), r_(config::kKalmanDefaults.r) {
-  configure(q, r);
+KalmanFilter::KalmanFilter(config::KalmanParameters noise) {
+  configure(noise);
 }
 
-bool KalmanFilter::configure(float q, float r) {
-  if (!config::KalmanParameters{q, r}.valid()) return false;
-  q_ = q;
-  r_ = r;
+bool KalmanFilter::configure(config::KalmanParameters noise) {
+  if (!noise.valid()) return false;
+  noise_ = noise;
   reset();
   return true;
 }
 
 void KalmanFilter::reset() {
-  initialized_ = false;
+  gravity_ = {};
   covariance_ = gain_ = 0;
 }
 
-float KalmanFilter::update(float measurement, float elapsedPeriods) {
-  if (!isfinite(measurement) || !isfinite(elapsedPeriods) || elapsedPeriods <= 0) return NAN;
-  if (!initialized_) {
-    initialized_ = true;
-    state_ = measurement;
-    covariance_ = r_;
-    return state_;
+Vec3 KalmanFilter::update(Vec3 measurement, float elapsedPeriods) {
+  if (!tilt::hasDirection(measurement) || !isfinite(elapsedPeriods) || elapsedPeriods <= 0) return {};
+  if (!tilt::hasDirection(gravity_)) {
+    gravity_ = measurement;
+    covariance_ = noise_.r;
+    return gravity_;
   }
-  const double predictedCovariance = covariance_ + static_cast<double>(q_) * elapsedPeriods;
-  gain_ = static_cast<float>(predictedCovariance / (predictedCovariance + r_));
-  if (gain_ == 1.0f) state_ = measurement;
-  else state_ = static_cast<float>(state_ + gain_ * (static_cast<double>(measurement) - state_));
-  covariance_ = gain_ * r_; // Algebraically (1-K)*P, without cancellation when K rounds to 1.
-  return state_;
+  const double prior = covariance_ + static_cast<double>(noise_.q) * elapsedPeriods;
+  gain_ = static_cast<float>(prior / (prior + noise_.r));
+  // Isotropic tangent noise gives the same gain in every tangent direction.
+  gravity_ = tilt::blendDirections(gravity_, measurement, gain_);
+  covariance_ = gain_ * noise_.r;
+  return gravity_;
 }
 
 } // namespace imu

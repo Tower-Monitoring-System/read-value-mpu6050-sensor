@@ -1,4 +1,5 @@
 #pragma once
+#include "../ImuTypes.h"
 namespace imu {
 
 class ComplementaryFilter {
@@ -6,13 +7,11 @@ class ComplementaryFilter {
   explicit ComplementaryFilter(float alpha);
   bool configure(float alpha);
   void reset();
-  float update(float accelAngleDeg, float gyroDps, float dtSeconds);
-  bool initialized() const { return initialized_; }
-  float angle() const { return angle_; }
+  Vec3 update(Vec3 accelerationDirection, Vec3 gyroDps, float dtSeconds);
 
  private:
-  float alpha_ = 0.98f, angle_ = 0;
-  bool initialized_ = false;
+  float alpha_;
+  Vec3 gravity_;
 };
 
 } // namespace imu

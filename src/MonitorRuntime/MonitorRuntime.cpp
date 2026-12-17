@@ -194,8 +194,7 @@ CommandReason MonitorRuntime::execute(const Command& c, int64_t nowUs) {
       if (takingBaseline) return Reason::BaselineActive;
       if (calibration_.active()) return Reason::CalibrationActive;
       if (!driver_.connected()) return Reason::SensorUnavailable;
-      if (live_.angles.states[live_.stage] != imu::StageState::Ready ||
-          live_.angles.dynamic || live_.angles.unsuitablePose) return Reason::StageUnavailable;
+      if (!live_.angles.usable(live_.stage)) return Reason::StageUnavailable;
       ReferenceRecord record;
       record.settings = c.reference;
       record.stage = live_.stage;
@@ -305,9 +304,9 @@ void MonitorRuntime::sample(int64_t nowUs, uint32_t skipped) {
 }
 
 void MonitorRuntime::updateStatistics(int64_t nowUs) {
-  if (live_.angles.dynamic || live_.angles.unsuitablePose) return;
+  if (live_.angles.dynamic) return;
   for (uint8_t i = 0; i < imu::StageCount; ++i) {
-    if (live_.angles.states[i] == imu::StageState::Ready)
+    if (imu::stageHasOrientation(live_.angles.states[i]))
       stats_[i].add(live_.angles.stages[i].tilt, nowUs * 1e-6);
   }
 }
@@ -387,7 +386,7 @@ const char* calibrationIssue(imu::CalibrationIssue issue) {
 
 const char* stageStatus(imu::StageState state) {
   static constexpr const char* labels[] = {"Sensor data unavailable", "Invalid accelerometer data",
-    "Waiting for gyro calibration", "Invalid gyroscope data", "Dynamic acceleration", "Mounting out of range",
+    "Waiting for gyro calibration", "Invalid gyroscope data", "Dynamic acceleration",
     "Sample gap", "Filter warming up", "Ready", "Gyro prediction", "Axis undefined"};
   return labels[static_cast<unsigned>(state)];
 }

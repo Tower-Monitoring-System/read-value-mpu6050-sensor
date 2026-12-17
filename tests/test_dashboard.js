@@ -86,7 +86,8 @@ async function main() {
   assert.equal(element('time').textContent,'Last valid frame 20 ms ago');
   assert.equal(element('metrics').cells[0].cells[1].textContent,'N/A');
   assert.match(element('testStatus').textContent,/Idle · Relative/);
-  assert.equal(element('refX').max,180);
+  assert.match(source, /id="refX"[^>]*min="-180" max="180"/);
+  assert.equal(element('refY').max,180);
   assert.equal(run('count'),1);
 
   run('render(frame)');
@@ -113,6 +114,15 @@ async function main() {
   assert.equal(run('count'),960);
   element('reset').handlers.click();
   assert.equal(run('count'),0);
+  run("frame.mode = 6; frame.seq++; frame.timeUs += 125000; frame.accuracy.defaultMode = 'absolute'; " +
+      "Object.assign(frame.stages[6],{valid:true,state:'Limited',reason:'Axis undefined',value:[null,90,90]}); render(frame)");
+  assert.equal(element('roll').textContent,'—');
+  assert.equal(element('pitch').textContent,'90.000');
+  assert.equal(element('tilt').textContent,'90.000');
+  assert.equal(element('setBase').disabled,false);
+  assert.equal(element('startTest').disabled,false);
+  assert.equal(element('refY').max,90);
+  assert.equal(run('count'),1);
 
   await run("command('baseline')");
   const request = requests.at(-2);

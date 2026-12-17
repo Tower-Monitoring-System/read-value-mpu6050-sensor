@@ -1,9 +1,12 @@
 #include "ComplementaryFilter.h"
+#include "../Config.h"
 #include "../TiltCalculator/TiltCalculator.h"
 
 namespace imu {
 
-ComplementaryFilter::ComplementaryFilter(float alpha) { configure(alpha); }
+ComplementaryFilter::ComplementaryFilter(float alpha) : alpha_(config::kComplementaryAlpha) {
+  configure(alpha);
+}
 
 bool ComplementaryFilter::configure(float alpha) {
   if (!isfinite(alpha) || alpha < 0 || alpha >= 1) return false;
@@ -12,23 +15,20 @@ bool ComplementaryFilter::configure(float alpha) {
 }
 
 void ComplementaryFilter::reset() {
-  initialized_ = false;
+  gravity_ = {};
 }
 
-float ComplementaryFilter::update(float accelAngle, float gyroRate, float dt) {
-  if (!initialized_) {
-    if (!isfinite(accelAngle)) return NAN;
-    angle_ = tilt::wrap180(accelAngle);
-    initialized_ = true;
-    return angle_;
+Vec3 ComplementaryFilter::update(Vec3 direction, Vec3 gyroRate, float dt) {
+  if (!isfinite(dt) || dt < 0 || !finite(gyroRate)) return {};
+  const bool measured = tilt::hasDirection(direction);
+  if (!tilt::hasDirection(gravity_)) {
+    if (measured) gravity_ = direction;
+    return gravity_;
   }
-  if (!isfinite(dt) || dt < 0 || !isfinite(gyroRate)) return NAN;
-  const float prediction = tilt::wrap180(angle_ + gyroRate * dt);
-  if (!isfinite(prediction)) return NAN;
-  angle_ = isfinite(accelAngle)
-               ? tilt::wrap180(prediction + (1 - alpha_) * tilt::wrap180(accelAngle - prediction))
-               : prediction;
-  return angle_;
+  const Vec3 prediction = tilt::rotateGravity(gravity_, gyroRate, dt);
+  if (!tilt::hasDirection(prediction)) return {};
+  gravity_ = measured ? tilt::blendDirections(prediction, direction, 1 - alpha_) : prediction;
+  return gravity_;
 }
 
 } // namespace imu

@@ -62,31 +62,48 @@ struct StepStats {
 
 void step(const CalibrationData& c) {
   constexpr float target = 0.5f, dt = config::kSampleIntervalUs * 1e-6f;
-  InclinationPipeline p;
-  InclinationFrame f;
-  unsigned seq = 1;
-  for (; seq <= 100; ++seq) f = p.update(input(seq, 0, 0), c);
-  if (!p.setBaseline(f)) std::abort();
-  for (unsigned i = 0; i < config::kBaselineCaptureSamples; ++i, ++seq)
-    f = p.update(input(seq, 0, 0), c);
-  if (f.baselineStages != kAllStages) std::abort();
-
-  StepStats absolute[StageCount], relative[StageCount];
-  for (unsigned i = 0; i < 500; ++i, ++seq) {
-    f = p.update(input(seq, target, 0, i == 0 ? target / dt : 0), c);
-    for (Stage stage : kChanged) {
-      absolute[stage].observe(f.stages[stage].tilt, target, i * dt, dt);
-      const auto change = p.baseline().relative(stage, f.stages[stage]);
-      relative[stage].observe(change.tilt, target, i * dt, dt);
-    }
-  }
   std::puts("0.5 deg ideal step, absolute/relative Z, t=0 at first changed sample");
   for (Stage stage : kChanged) {
-    const auto a = absolute[stage], r = relative[stage];
+    InclinationPipeline p;
+    InclinationFrame f;
+    unsigned seq = 1;
+    for (; seq <= 100; ++seq) f = p.update(input(seq, 0, 0), c, stage);
+    if (!p.setBaseline(f, stage)) std::abort();
+    for (unsigned i = 0; i < config::kBaselineCaptureSamples; ++i, ++seq)
+      f = p.update(input(seq, 0, 0), c, stage);
+    if (f.baselineStages != kAllStages) std::abort();
+    StepStats a, r;
+    for (unsigned i = 0; i < 500; ++i, ++seq) {
+      f = p.update(input(seq, target, 0, i == 0 ? target / dt : 0), c, stage);
+      a.observe(f.stages[stage].tilt, target, i * dt, dt);
+      r.observe(f.relative.tilt, target, i * dt, dt);
+    }
     std::printf("%-14s t90=%.2f/%.2f s settle=%.2f/%.2f s overshoot=%.5f/%.5f deg\n",
                 kLabels[stage], a.t90, r.t90, a.settle < 500 * dt ? a.settle : NAN,
                 r.settle < 500 * dt ? r.settle : NAN, a.overshoot, r.overshoot);
   }
+}
+
+void orientationAvailability(const CalibrationData& c) {
+  const float rolls[] = {0, -45, 45, -90, 90, -135, 135, 180};
+  const float pitches[] = {0, -45, 45, -80, 80, -89, 89, -90, 90};
+  unsigned ready = 0, captured = 0, tested = 0;
+  for (float roll : rolls) {
+    for (float pitch : pitches) {
+      InclinationPipeline p;
+      InclinationFrame f;
+      unsigned seq = 1;
+      for (; seq <= 30; ++seq) f = p.update(input(seq, roll, pitch), c);
+      ++tested;
+      if (f.ready) ++ready;
+      if (!p.setBaseline(f)) continue;
+      for (unsigned i = 0; i < config::kBaselineCaptureSamples; ++i, ++seq)
+        f = p.update(input(seq, roll, pitch), c);
+      if (f.baselineStages == kAllStages) ++captured;
+    }
+  }
+  std::printf("Full-range pose grid: Final available %u/%u, all baselines captured %u/%u\n",
+              ready, tested, captured, tested);
 }
 
 void executionTime(const CalibrationData& c) {
@@ -128,5 +145,6 @@ int main() {
   c.gyroBiasDps = kBias;
   stationary(c);
   step(c);
+  orientationAvailability(c);
   executionTime(c);
 }

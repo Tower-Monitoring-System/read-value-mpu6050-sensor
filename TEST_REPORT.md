@@ -1,6 +1,38 @@
 # Báo cáo kỹ thuật MPU6050
 
-## Kalman độc lập trên roll và pitch
+## Đo toàn dải tư thế bằng hướng trọng lực
+
+**Nguyên nhân.** Bản Euler `ba94035` chặn tiến trình lọc khi `|roll| ≥ 90°` hoặc `|pitch| ≥ 80°`. Giới hạn này cũng chặn baseline, góc tương đối, Accuracy và cảnh báo ở tư thế hợp lệ. Trên cùng lưới mô phỏng 72 tư thế, bản Euler chỉ hiển thị Hybrid Final và chụp đủ bảy baseline ở **9/72** tư thế. Ánh xạ trục đúng giải quyết trường hợp mặt phẳng công trình đang ngang nhưng MPU6050 được gắn đứng, nằm ngang bên hoặc lắp ngược. Một ánh xạ cố định vẫn cần cho phép công trình đo ở góc thật ngoài miền cũ.
+
+**Thuật toán.** Sau khi hiệu chỉnh offset/scale/bias trong hệ cảm biến, áp dụng cùng một phép đổi trục tay phải cho gia tốc và gyro. Complementary quay vector trọng lực đơn vị theo nghịch đảo quaternion gia số của gyro rồi hiệu chỉnh về gia tốc. Standalone và Hybrid dùng hai ước lượng Kalman độc lập với giả định hiệp phương sai tiếp tuyến đẳng hướng. Khi góc nhỏ, độ dài tiếp tuyến xấp xỉ góc radian, nên Q/R khởi đầu là **3,046 × 10⁻⁷** mỗi 20 ms và **9,139 × 10⁻⁶**. Q được nhân theo Δt thực. Moving Average và Hybrid Final trung bình trượt ba thành phần vector, chuẩn hóa kết quả và loại cửa sổ gần triệt tiêu. Các tham số còn lại là **50 Hz**, **α 0,98**, **N 10** và **DLPF CFG 4**.
+
+**Miền và điểm kỳ dị.** Roll tuyệt đối nằm trong ±180°, pitch trong ±90°, Z tuyệt đối và tương đối trong 0–180°. Khi độ dài hình chiếu YZ của hướng đơn vị ≤ 0,0001, roll được đánh dấu không xác định. Pitch và Z vẫn hợp lệ. Δroll dùng cung ngắn nhất khi hai roll xác định, Δpitch dùng hiệu có dấu, còn ΔZ dùng `atan2(|g₀ × g|, g₀ · g)`. MPU6050 quan sát hướng trọng lực. Yaw tuyệt đối cần nguồn tham chiếu độc lập.
+
+**Baseline và Accuracy.** Mỗi nhánh cộng vector đơn vị trong 250 khung tĩnh chung, chuẩn hóa trung bình rồi mới tính góc baseline. Giới hạn chụp là 15 giây và bản ghi hợp lệ trước đó được giữ nếu chụp lại thất bại. Accuracy chờ 5 giây, đo 30/60 giây, cố định chế độ và baseline lúc bắt đầu. Số khung chung lấy theo Z. Roll chỉ tính trên các mẫu xác định, với sai số cung ngắn nhất ở biên ±180°. JSON giữ số mẫu từng trục và MAE, RMSE, sai số cực đại, bias, SD, peak-to-peak.
+
+**Tệp và kiểm thử.** Các thay đổi DSP nằm trong `src/TiltCalculator`, `src/ComplementaryFilter`, `src/KalmanFilter`, `src/InclinationPipeline` và `src/Config.h`. `src/MonitorRuntime` và `src/WebDashboard` cập nhật điều kiện hợp lệ và miền tham chiếu, với bố cục và CSS hiện có. **14 nhóm** DSP/baseline/Accuracy cùng các bài tích hợp driver, runtime và dashboard đã qua. Bao phủ 24 ánh xạ tay phải, lưới 72 tư thế, chuyển động qua roll ±180° và pitch ±90°, baseline ở cực và tư thế lắp ngược, bộ đếm Accuracy ở cực, mất mẫu và phục hồi I²C.
+
+### So sánh tái lập với bản Euler
+
+Giữ cấu hình Euler tại [commit ba94035](https://github.com/Tower-Monitoring-System/read-value-mpu6050-sensor/tree/ba940356cecce60183314bb9525633ede1890caa). Xuất mã bằng `git archive ba94035 src` và truyền thư mục `src` đó vào `python tests/run_tests.py --benchmark <SOURCE>`. Chạy lệnh với `--benchmark` để dùng phiên bản hiện tại. Hai phép thử dùng cùng chuỗi 50 Hz, 2.500 mẫu sau warm-up và Z chuẩn tổng hợp 0,67082°. Mỗi ô dưới đây ghi **Euler → vector**, số liệu góc tính bằng độ.
+
+| Nhánh | MAE | RMSE | Sai số cực đại | SD | Peak-to-peak | Bias |
+|---|---:|---:|---:|---:|---:|---:|
+| Kalman Standalone | 0,02735 → 0,02735 | 0,04170 → 0,04170 | 0,26994 → 0,26993 | 0,04089 → 0,04089 | 0,35857 → 0,35856 | +0,00820 → +0,00820 |
+| Complementary + Kalman | 0,01092 → 0,01092 | 0,01444 → 0,01444 | 0,04660 → 0,04660 | 0,01203 → 0,01203 | 0,06327 → 0,06327 | +0,00799 → +0,00798 |
+| Moving Average | 0,02938 → 0,02894 | 0,04490 → 0,04351 | 0,21475 → 0,20781 | 0,04405 → 0,04273 | 0,31990 → 0,31297 | +0,00870 → +0,00823 |
+| Hybrid Final | 0,01081 → 0,01081 | 0,01430 → 0,01430 | 0,04633 → 0,04633 | 0,01187 → 0,01187 | 0,06189 → 0,06189 | +0,00798 → +0,00798 |
+
+- **Tư thế.** Hybrid Final sẵn sàng và chụp đủ bảy baseline ở **72/72** ca, so với **9/72** của bản Euler. Tại pitch ±90°, cả hai kênh Z vẫn có số đo và kênh roll không có mẫu.
+- **Bước 0,50°.** Cả Z tuyệt đối và tương đối của Hybrid Final đạt 90% sau **0,34 s**, ổn định trong ±2% sau **0,52 s**, giống bản Euler. Kalman Standalone và Complementary + Kalman ổn định sau **0,42 s**. Hai bản ghi overshoot 0,00000° trong ca lý tưởng này.
+- **Thời gian xử lý.** GCC 16.2.0 `-O2` trên Windows, 5 lượt × 300.000 khung, với baseline đã chụp. Trung vị mỗi khung là **1,169 µs** cho Euler (1,135–1,201) và **1,163 µs** cho vector (0,696–1,287). Các khoảng chồng lấp. Timing này đo pipeline máy tính và chưa đo I²C, Wi-Fi hay lịch ESP32.
+- **Build.** Arduino ESP32 Core 3.3.11, board ESP32 Dev Module với `--warnings all`, xác minh SHA-256 của 32 tệp firmware. **1.042.596 byte flash (79%)**, **82.152 byte RAM tĩnh (25%)**. Các cấu trúc DSP, cửa sổ và tổng vector dùng bộ nhớ cố định.
+
+### Đối chứng phần cứng còn lại
+
+Thử lại sau khi nạp lên ESP32 với **SDA GPIO18, SCL GPIO19** và ánh xạ trục theo cách lắp thực. Đồng bộ MPU6050 với **TOPCON GM-55** theo giao thức **13 tư thế × 5 lần lặp độc lập**. Ghi timestamp, cấu hình, số mẫu hợp lệ, thời gian xử lý và jitter 50 Hz. Các mục tiêu MAE < 0,010°, RMSE < 0,015° và sai số tuyệt đối cực đại < 0,030° chờ đối chứng bằng bộ đo này.
+
+## Kết quả Kalman roll/pitch ở phiên `5871484`
 
 So với bản `8194a7f`, Kalman Standalone lọc roll/pitch từ gia tốc đã hiệu chỉnh và vẫn chạy khi gyro chưa xác nhận. Complementary + Kalman lọc roll/pitch của Complementary bằng một cặp Kalman độc lập khác. Hybrid Final lấy trung bình trượt trên hai đầu ra đó rồi dựng Z từ cặp góc cuối cùng. Bản trước lọc Kalman trên Z tuyệt đối, nên X/Y và Z tương đối bỏ qua tầng Kalman.
 

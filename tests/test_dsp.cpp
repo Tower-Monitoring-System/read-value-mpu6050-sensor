@@ -50,9 +50,6 @@ void geometry() {
   assert(std::isnan(tilt::fromGravity({0, 0, 0}).tilt));
   assert(std::isnan(tilt::fromGravity({-1, 0, 0}).roll));
   near(tilt::fromAxes(0.001f, 0).tilt, 0.001, 1e-7);
-  const auto rates = tilt::eulerRates(30, 40, {0, 0, 10});
-  near(rates.x, 7.2668, 0.0002);
-  near(rates.y, -5);
   const Angles paper = tilt::paperAxes(tilt::gravityVector({22, 33, NAN}));
   near(paper.roll, -33);
   near(paper.pitch, asin(sin(22 / 57.295779513) * cos(33 / 57.295779513)) * 57.295779513, 2e-5);
@@ -62,31 +59,34 @@ void geometry() {
 
 void individualFilters() {
   ComplementaryFilter c(0.98f);
-  assert(std::isnan(c.update(NAN, 20, 0.02f)));
-  near(c.update(11, 20, 0.5f), 11);
-  near(c.update(12, 2, 0.025f), 0.98 * 11.05 + 0.02 * 12);
-  near(c.update(NAN, -2, 0.25f), 0.98 * 11.05 + 0.02 * 12 - 0.5);
+  const auto direction = [](float roll) { return tilt::gravityVector({roll, 0, NAN}); };
+  const auto angle = [](Vec3 g) { return tilt::fromGravity(g).roll; };
+  assert(!tilt::hasDirection(c.update({}, {20, 0, 0}, 0.02f)));
+  near(angle(c.update(direction(11), {20, 0, 0}, 0.5f)), 11);
+  near(angle(c.update(direction(12), {2, 0, 0}, 0.025f)), 0.98 * 11.05 + 0.02 * 12, 0.00002);
+  near(angle(c.update({}, {-2, 0, 0}, 0.25f)), 0.98 * 11.05 + 0.02 * 12 - 0.5, 0.00002);
   assert(!c.configure(NAN));
   c.reset();
-  near(c.update(179, 0, 0), 179);
-  assert(c.update(-179, 0, 0.02f) > 179);
+  near(angle(c.update(direction(179), {}, 0)), 179, 0.00003);
+  assert(angle(c.update(direction(-179), {}, 0.02f)) > 179);
 
-  KalmanFilter k(0.001f, 0.03f);
-  near(k.update(2), 2);
+  KalmanFilter k({0.001f, 0.03f});
+  near(angle(k.update(direction(2))), 2);
   const double gain = 0.032 / 0.062;
-  near(k.update(3, 2), 2 + gain);
+  near(angle(k.update(direction(3), 2)), 2 + gain);
   near(k.gain(), gain);
   near(k.covariance(), 0.03 * gain);
-  assert(std::isnan(k.update(NAN)));
-  assert(std::isnan(k.update(12, 0)) && std::isnan(k.update(12, INFINITY)));
+  assert(!tilt::hasDirection(k.update({NAN, 0, 0})));
+  assert(!tilt::hasDirection(k.update(direction(12), 0)));
+  assert(!tilt::hasDirection(k.update(direction(12), INFINITY)));
   near(k.covariance(), 0.03 * gain);
-  assert(!k.configure(-1, 0));
+  assert(!k.configure({-1, 0}));
   k.reset();
-  near(k.update(0.35f), 0.35);
+  near(angle(k.update(direction(0.35f))), 0.35);
   const float largest = std::numeric_limits<float>::max();
-  assert(k.configure(largest, 0.03f));
-  near(k.update(largest), largest);
-  near(k.update(0.35f, largest), 0.35);
+  assert(k.configure({largest, 0.03f}));
+  near(angle(k.update(direction(83))), 83);
+  near(angle(k.update(direction(0.35f), largest)), 0.35);
   near(k.covariance(), 0.03);
 
   MovingAverageFilter average;
@@ -259,7 +259,8 @@ void pipelineValidityAndBaseline() {
   frame = p.update(dynamic, c);
   assert(frame.dynamic && frame.gyroPrediction && !frame.ready && !frame.alertReady);
   frame = p.update(sample(812, 100, 0), c);
-  assert(frame.unsuitablePose && std::isnan(frame.stages[Final].tilt));
+  assert(frame.states[Hybrid] == StageState::Ready && !frame.ready);
+  near(frame.stages[Raw].tilt, 100, 0.00005);
   auto clipped = sample(813, 0, 0, {250, 0, 0});
   clipped.status = SampleStatus::GyroSaturated;
   frame = p.update(clipped, c);
@@ -272,27 +273,28 @@ void pipelineValidityAndBaseline() {
   assert(p.configure(settings));
   for (unsigned i = 814; i < 817; ++i) frame = p.update(sample(i, 1, 0), c);
   assert(frame.ready && frame.baselineStages == (kAccelStages & ~stageBit(MovingAverage)));
-  settings.hybridPitch.r = NAN;
+  settings.hybrid.r = NAN;
   assert(!p.configure(settings));
 }
 
-void axisKalman() {
+void vectorKalman() {
   FilterSettings settings;
   settings.window = 2;
-  settings.standaloneRoll = {0.001f, 0.03f};
-  settings.standalonePitch = {0.015f, 0.05f};
-  settings.hybridRoll = {0.004f, 0.01f};
-  settings.hybridPitch = {0.024f, 0.03f};
+  settings.standalone = config::gravityNoiseFromDegrees(0.001f, 0.03f);
+  settings.hybrid = config::gravityNoiseFromDegrees(0.004f, 0.01f);
   InclinationPipeline p(settings);
   auto alternate = settings;
-  alternate.standaloneRoll.q = 0.05f;
-  alternate.hybridPitch.r = 0.4f;
+  alternate.standalone.q *= 50;
   InclinationPipeline other(alternate);
+  alternate.standalone = settings.standalone;
+  alternate.hybrid.r *= 50;
+  InclinationPipeline differentHybrid(alternate);
   const auto c = calibrated();
   auto first = sample(1, -3, 18);
   first.timeUs = 0;
   const auto before = p.update(first, c, StandaloneKalman);
   other.update(first, c);
+  differentHybrid.update(first, c);
   assert(!before.ready && before.states[Final] == StageState::WarmingUp);
   for (Stage stage : {StandaloneKalman, Hybrid}) {
     near(before.stages[stage].roll, -3);
@@ -303,26 +305,27 @@ void axisKalman() {
   second.timeUs = first.timeUs + 24000;
   const auto after = p.update(second, c, Hybrid);
   const auto changed = other.update(second, c, StandaloneKalman);
-  const auto expectAxis = [](float previous, float measured, config::KalmanParameters parameters) {
-    const double prior = parameters.r + parameters.q * 1.2;
-    return previous + (measured - previous) * prior / (prior + parameters.r);
+  const auto changedHybrid = differentHybrid.update(second, c);
+  const auto angle = [&](Stage stage, const InclinationFrame& f) {
+    return tilt::separation(after.gravity[stage], f.gravity[stage]);
   };
-  const auto acc = after.stages[Calibrated];
-  const auto comp = after.stages[Complementary];
-  const auto standalone = after.stages[StandaloneKalman];
-  const auto hybrid = after.stages[Hybrid];
-  near(standalone.roll, expectAxis(-3, acc.roll, settings.standaloneRoll));
-  near(standalone.pitch, expectAxis(18, acc.pitch, settings.standalonePitch));
-  near(hybrid.roll, expectAxis(-3, comp.roll, settings.hybridRoll));
-  near(hybrid.pitch, expectAxis(18, comp.pitch, settings.hybridPitch));
-  near(changed.stages[StandaloneKalman].pitch, standalone.pitch);
-  near(changed.stages[Hybrid].roll, hybrid.roll);
-  assert(fabsf(changed.stages[StandaloneKalman].roll - standalone.roll) > 0.1f);
-  assert(fabsf(changed.stages[Hybrid].pitch - hybrid.pitch) > 0.03f);
+  near(angle(Hybrid, changed), 0);
+  near(angle(StandaloneKalman, changedHybrid), 0);
+  assert(angle(StandaloneKalman, changed) > 0.1f);
+  assert(angle(Hybrid, changedHybrid) > 0.03f);
+  const auto expectedFraction = [](config::KalmanParameters p) {
+    const double prior = p.r + p.q * 1.2;
+    return prior / (prior + p.r);
+  };
+  const Vec3 initial = before.gravity[Calibrated];
+  near(tilt::separation(initial, after.gravity[StandaloneKalman]),
+       tilt::separation(initial, after.gravity[Calibrated]) * expectedFraction(settings.standalone), 0.00004);
+  near(tilt::separation(initial, after.gravity[Hybrid]),
+       tilt::separation(initial, after.gravity[Complementary]) * expectedFraction(settings.hybrid), 0.00004);
 
   assert(after.ready && after.states[Final] == StageState::Ready);
-  near(after.stages[Final].roll, (hybrid.roll - 3) / 2);
-  near(after.stages[Final].pitch, (hybrid.pitch + 18) / 2);
+  const auto hybrid = after.gravity[Hybrid];
+  near(tilt::separation(after.gravity[Final], {initial.x + hybrid.x, initial.y + hybrid.y, initial.z + hybrid.z}), 0);
   for (Stage stage : {StandaloneKalman, Hybrid, Final}) {
     const auto a = after.stages[stage];
     near(a.tilt, tilt::separation({0, 0, 1}, tilt::gravityVector(a)));
@@ -504,6 +507,7 @@ void relativeAccuracy() {
     record.baseline.angles[i] = tilt::fromAxes(angle, 25);
     record.baseline.gravity[i] = tilt::gravityVector(record.baseline.angles[i]);
     frame.stages[i] = tilt::fromAxes(angle + 0.51f, 25);
+    frame.gravity[i] = tilt::gravityVector(frame.stages[i]);
     frame.states[i] = StageState::Ready;
   }
   record.stage = Raw;
@@ -515,7 +519,7 @@ void relativeAccuracy() {
   test.update(frame, 6000000);
   test.update(frame, 6000000);
   near(frame.stages[Raw].roll, -0.990, 2e-6);
-  near(record.baseline.relative(Raw, frame.stages[Raw]).roll, 0.510, 2e-6);
+  near(record.baseline.relative(Raw, frame.stages[Raw], frame.gravity[Raw]).roll, 0.510, 2e-6);
   for (unsigned i = 0; i < StageCount; ++i) {
     const auto roll = test.axis(static_cast<Stage>(i), 0);
     assert(roll.count == 1);
@@ -620,17 +624,181 @@ void filteredRelativeAccuracy() {
 
     // Reconfigure one branch without discarding unrelated baseline orientations or histories.
     FilterSettings settings;
-    settings.hybridPitch.q *= 2;
+    settings.hybrid.q *= 2;
     assert(p.configure(settings));
     assert(p.baseline().valid == (kAllStages & ~(stageBit(Hybrid) | stageBit(Final))));
     frame = tick(x, y);
     assert(frame.states[MovingAverage] == StageState::Ready && frame.states[Final] == StageState::WarmingUp);
     assert(frame.states[Hybrid] == StageState::Ready);
     near(frame.stages[Hybrid].pitch, frame.stages[Complementary].pitch);
-    settings.standaloneRoll.r *= 2;
+    settings.standalone.r *= 2;
     assert(p.configure(settings));
     assert(!p.baseline().has(StandaloneKalman) && p.baseline().has(Complementary));
   }
+}
+
+void fullRangeOrientation() {
+  constexpr double rad = 3.14159265358979323846 / 180.0;
+  const auto c = calibrated();
+  for (float roll : {0.0f, -45.0f, 45.0f, -90.0f, 90.0f, -135.0f, 135.0f, 180.0f}) {
+    for (float pitch : {0.0f, -45.0f, 45.0f, -80.0f, 80.0f, -89.0f, 89.0f, -90.0f, 90.0f}) {
+      InclinationPipeline p;
+      InclinationFrame f;
+      for (unsigned n = 1; n <= 30; ++n) f = p.update(sample(n, roll, pitch), c);
+      const bool pole = fabsf(pitch) == 90;
+      const double z = acos(cos(roll * rad) * cos(pitch * rad)) / rad;
+      assert(f.ready && f.usable(Final));
+      for (unsigned stage = 0; stage < StageCount; ++stage) {
+        assert(f.states[stage] == (pole ? StageState::Partial : StageState::Ready));
+        if (pole) assert(isnan(f.stages[stage].roll));
+        else near(tilt::wrap180(f.stages[stage].roll - roll), 0, 0.00005);
+        near(f.stages[stage].pitch, pitch, 0.00005);
+        near(f.stages[stage].tilt, z, 0.00005);
+        near(magnitude(f.gravity[stage]), 1, 1e-6);
+      }
+    }
+  }
+
+  // Correct sensor-to-structure mappings can turn several fixed sensor mountings into level.
+  unsigned permutations = 0;
+  for (int8_t x = -3; x <= 3; ++x)
+    for (int8_t y = -3; y <= 3; ++y)
+      for (int8_t z = -3; z <= 3; ++z)
+        permutations += tilt::Mounting{x, y, z}.valid();
+  assert(permutations == 24);
+  for (const tilt::Mounting mounting : {tilt::Mounting{1, 2, 3}, {-3, 2, 1}, {1, -3, 2}, {1, -2, -3}}) {
+    FilterSettings settings;
+    settings.mounting = mounting;
+    InclinationPipeline p(settings);
+    auto calibratedSensor = c;
+    calibratedSensor.accel.offsetG = {0.03f, 0.02f, 0.01f};
+    auto s = sample(1);
+    const auto sensorVertical = mounting.verticalInSensorFrame();
+    s.accelerationG = {sensorVertical.x + 0.03f, sensorVertical.y + 0.02f, sensorVertical.z + 0.01f};
+    InclinationFrame f;
+    for (unsigned n = 1; n <= 20; ++n) {
+      s.sequence = n;
+      s.timeUs = sample(n).timeUs;
+      f = p.update(s, calibratedSensor);
+    }
+    near(f.stages[Final].tilt, 0);
+    assert(f.stages[Raw].tilt > 0.5f);
+    if (mounting.z == 1) {
+      // With {-3,2,1}, a positive structural X rate comes from negative sensor Z.
+      auto body = tilt::gravityVector({2, 0, NAN});
+      s = sample(21, 0, 0, {0, 0, -100});
+      s.accelerationG = {body.z + 0.03f, body.y + 0.02f, -body.x + 0.01f};
+      f = p.update(s, calibratedSensor);
+      near(f.stages[Complementary].roll, 2, 0.00003);
+    }
+  }
+
+  for (bool crossPitch : {false, true}) {
+    InclinationPipeline p;
+    const auto input = [crossPitch](unsigned n, float angle, float rate = 0) {
+      return crossPitch ? sample(n, 0, angle, {0, rate, 0}) : sample(n, angle, 0, {rate, 0, 0});
+    };
+    const float initial = crossPitch ? 80 : 170;
+    InclinationFrame f;
+    for (unsigned n = 1; n <= 30; ++n) f = p.update(input(n, initial), c);
+    for (unsigned i = 1; i <= 12; ++i) {
+      const auto prior = f;
+      f = p.update(input(30 + i, initial + i * 2, 100), c, static_cast<Stage>(i % StageCount));
+      assert(f.ready);
+      near(f.stages[Complementary].tilt, crossPitch ? initial + i * 2
+                               : 180 - fabsf(180 - (initial + i * 2)), 0.0001);
+      for (unsigned stage = 0; stage < StageCount; ++stage)
+        assert(tilt::separation(prior.gravity[stage], f.gravity[stage]) <= 2.0002f);
+      if (crossPitch && i == 5) {
+        assert(f.states[Complementary] == StageState::Partial);
+        assert(isnan(f.stages[Complementary].roll));
+      }
+    }
+  }
+  const Vec3 north{0, 0, 1}, south{0, 0, -1};
+  near(tilt::separation(north, south), 180);
+  near(tilt::separation(north, tilt::blendDirections(north, south, 0.5f)), 90);
+  FilterSettings settings;
+  settings.window = 2;
+  InclinationPipeline p(settings);
+  p.update(sample(1), c);
+  const auto cancelling = p.update(sample(2, 180), c);
+  assert(cancelling.states[MovingAverage] == StageState::WarmingUp);
+  assert(isnan(cancelling.stages[MovingAverage].tilt));
+}
+
+void singularBaselineAndAccuracy() {
+  using namespace monitor;
+  const auto c = calibrated();
+  for (float sign : {-1.0f, 1.0f}) {
+    InclinationPipeline p;
+    InclinationFrame f;
+    unsigned n = 1;
+    const auto tick = [&](float pitch, Stage selected = Final) {
+      return p.update(sample(n++, 0, sign * pitch), c, selected);
+    };
+    for (unsigned i = 0; i < 20; ++i) f = tick(90);
+    assert(p.setBaseline(f, Final));
+    for (unsigned i = 0; i < config::kBaselineCaptureSamples; ++i) f = tick(90);
+    assert(p.baseline().valid == kAllStages && f.baselineCapture.state == BaselineState::Complete);
+    assert(isnan(p.baseline().angles[Final].roll) && isnan(f.relative.roll));
+    near(f.relative.tilt, 0);
+    near(f.stages[Final].tilt, 90);
+
+    ReferenceRecord record;
+    record.stage = Final;
+    record.gyroConfirmed = true;
+    record.settings = {{45, sign * 90, NAN}, 30, true, true, AccuracyMode::Absolute};
+    ReferenceCapture capture;
+    assert(capture.start(record, 0));
+    assert(isnan(capture.record().settings.angles.roll));
+    capture.update(f, kReferenceSettleUs);
+    assert(capture.axis(0).count == 0 && capture.axis(1).count == 1 && capture.axis(2).count == 1);
+    near(capture.axis(2).rmse, 0);
+    assert(capture.stop(kReferenceSettleUs + 1));
+
+    record.baseline = p.baseline();
+    record.settings = {{NAN, sign * -0.5f, 0.5f}, 30, false, true, AccuracyMode::Auto};
+    assert(capture.start(record, 6000000));
+    assert(capture.record().settings.mode == AccuracyMode::Relative);
+    for (unsigned i = 0; i < 600; ++i) f = tick(89.5f, static_cast<Stage>(i % StageCount));
+    assert(f.ready && f.alertReady && (f.alertAxes & 4));
+    capture.update(f, 6000000 + kReferenceSettleUs);
+    for (unsigned i = 0; i < StageCount; ++i) {
+      const auto stage = static_cast<Stage>(i);
+      assert(capture.axis(stage, 0).count == 0);
+      assert(capture.axis(stage, 2).count == 1);
+      near(capture.axis(stage, 2).mae, 0, 0.0002);
+    }
+  }
+
+  ReferenceRecord record;
+  record.stage = Raw;
+  record.settings = {{179.9f, NAN, NAN}, 30, true};
+  ReferenceCapture capture;
+  assert(capture.start(record, 0));
+  InclinationPipeline p;
+  for (unsigned i = 1; i <= 20; ++i) p.update(sample(i, 179.9f), {});
+  for (unsigned i = 21; i <= 32; ++i) {
+    const auto f = p.update(sample(i, i % 2 ? -179.9f : 179.9f), {});
+    capture.update(f, kReferenceSettleUs + i * config::kSampleIntervalUs);
+  }
+  near(capture.axis(0).mae, 0.1, 0.00005);
+  near(capture.axis(0).peakToPeak, 0.2, 0.00005);
+  near(capture.axis(0).maxError, 0.2, 0.00005);
+
+  InclinationPipeline inverted;
+  InclinationFrame f;
+  unsigned seq = 1;
+  for (; seq <= 20; ++seq) f = inverted.update(sample(seq, 179.75f, 15), c);
+  assert(inverted.setBaseline(f));
+  for (unsigned i = 0; i < config::kBaselineCaptureSamples; ++i, ++seq)
+    f = inverted.update(sample(seq, 179.75f, 15), c);
+  assert(f.baselineStages == kAllStages);
+  for (unsigned i = 0; i < 600; ++i, ++seq) f = inverted.update(sample(seq, -179.75f, 15), c);
+  near(f.relative.roll, 0.5, 0.001);
+  near(f.relative.pitch, 0, 0.0002);
+  near(f.relative.tilt, 0.482963, 0.001);
 }
 
 void comparison() {
@@ -763,10 +931,12 @@ int main(int argc, char** argv) {
   referenceCapture();
   relativeAccuracy();
   filteredRelativeAccuracy();
+  fullRangeOrientation();
+  singularBaselineAndAccuracy();
   pipelineValidityAndBaseline();
-  axisKalman();
+  vectorKalman();
   baselineCapture();
   comparison();
   if (argc == 2) replay(argv[1]);
-  std::puts("12 DSP, baseline and accuracy test groups passed");
+  std::puts("14 DSP, baseline and accuracy test groups passed");
 }

@@ -43,7 +43,9 @@ void release(unsigned n) {
   if (n > 30 && n < 2100 && n % 13 == 0) submit(Action::Select, n % imu::StageCount);
   if (n == 2100) {
     assert(before.gyroConfirmed && before.angles.ready);
-    assert(before.angles.states[imu::MovingAverage] == imu::StageState::Ready);
+    assert(before.angles.states[imu::MovingAverage] == imu::StageState::Partial);
+    assert(isnan(before.angles.stages[imu::Final].roll));
+    assert(before.angles.stages[imu::Final].tilt == 90);
     assert(before.missed == 0 && before.actualHz > 48);
     baselineLate = submit(Action::Baseline);
   }
@@ -63,7 +65,7 @@ void release(unsigned n) {
     assert(before.angles.baselineStages == imu::kAllStages && before.stage == imu::Final);
     Command c{};
     c.action = Action::StartReference;
-    c.reference = {{0, 0, NAN}, 30, true};
+    c.reference = {{NAN, 0, NAN}, 30, true};
     startTest = runtime.submit(c);
   }
   if (n == 2421) {
@@ -88,7 +90,8 @@ void release(unsigned n) {
     assert(outcome(stopTest) == CommandReason::Applied);
     assert(before.reference.state == ReferenceState::Stopped && before.referenceAxes[imu::Final][2].count > 0);
     assert(before.stage == imu::Raw && before.reference.stage == imu::Final && before.reference.dlpf == 4);
-    assert(before.referenceAxes[imu::Final][0].rmse == 0);
+    assert(before.referenceAxes[imu::Final][0].count == 0);
+    assert(before.referenceAxes[imu::Final][1].rmse == 0);
     assert(before.reference.baseline.valid == imu::kAllStages);
     assert(isnan(before.referenceAxes[imu::Final][2].mae));
     for (const auto& stage : before.referenceAxes) assert(stage[2].count == before.referenceAxes[imu::Final][2].count);
@@ -117,7 +120,7 @@ void release(unsigned n) {
   if (n == 4861) {
     Command c{};
     c.action = Action::StartReference;
-    c.reference = {{0, 0, NAN}, 30, true};
+    c.reference = {{NAN, 90, NAN}, 30, true};
     c.reference.mode = AccuracyMode::Relative;
     blocked = runtime.submit(c);
   }
@@ -125,7 +128,7 @@ void release(unsigned n) {
     assert(outcome(blocked) == CommandReason::ReferenceBaselineUnavailable);
     Command c{};
     c.action = Action::StartReference;
-    c.reference = {{0, 0, NAN}, 30, true};
+    c.reference = {{NAN, 90, NAN}, 30, true};
     c.reference.mode = AccuracyMode::Absolute;
     startTest = runtime.submit(c);
   }
@@ -140,7 +143,7 @@ void release(unsigned n) {
 int main() {
   Wire.registers[0x75] = 0x68;
   Wire.registers[0x3a] = 1;
-  Wire.registers[0x3f] = 0x40;
+  Wire.registers[0x3b] = 0xc0; // Ax = -1 g, so roll is undefined and spatial inclination is 90°.
   assert(runtime.begin());
   mock::onRelease = release;
   try {
