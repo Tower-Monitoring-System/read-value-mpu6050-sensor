@@ -6,7 +6,7 @@
 
 namespace config {
 
-constexpr int kSda = 21, kScl = 22;
+constexpr int kSda = 18, kScl = 19; // SDA 21, SCL 22 & SDA 18, SCL 19
 constexpr uint8_t kMpuAddress = 0; // Detect 0x68 then 0x69. Set an explicit address if both are wired.
 constexpr uint32_t kI2cHz = 400000; // Use 100000 for a slower communication test.
 constexpr uint16_t kI2cTimeoutMs = 4;
