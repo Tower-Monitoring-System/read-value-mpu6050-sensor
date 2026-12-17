@@ -10,29 +10,56 @@ Vec3 subtract(Vec3 a, Vec3 b) {
   return {a.x - b.x, a.y - b.y, a.z - b.z};
 }
 float periods(int64_t previous, int64_t now) {
-  return previous ? (now - previous) / static_cast<float>(config::kSampleIntervalUs) : 1.0f;
+  return previous >= 0 ? (now - previous) / static_cast<float>(config::kSampleIntervalUs) : 1.0f;
 }
+bool differs(config::KalmanParameters a, config::KalmanParameters b) {
+  return a.q != b.q || a.r != b.r;
 }
+} // namespace
 
-InclinationPipeline::InclinationPipeline(const FilterSettings& s)
-    : settings_(s), roll_(s.alpha), pitch_(s.alpha), standalone_(s.q, s.r), hybrid_(s.q, s.r),
-      accelWindow_(s.window), fusionWindow_(s.window) {
+InclinationPipeline::InclinationPipeline(const FilterSettings& s) {
   if (!settings_.mounting.valid()) settings_.mounting = {};
+  configure(s);
 }
 
 bool InclinationPipeline::configure(const FilterSettings& s) {
-  if (!isfinite(s.alpha) || s.alpha < 0 || s.alpha >= 1 || !isfinite(s.q) || s.q < 0 ||
-      !isfinite(s.r) || s.r <= 0 || !isfinite(s.thresholdDeg) || s.thresholdDeg <= 0 ||
+  if (!isfinite(s.alpha) || s.alpha < 0 || s.alpha >= 1 || !s.standaloneRoll.valid() ||
+      !s.standalonePitch.valid() || !s.hybridRoll.valid() || !s.hybridPitch.valid() ||
+      !isfinite(s.thresholdDeg) || s.thresholdDeg <= 0 ||
       !s.window || s.window > config::kMovingAverageSize || !s.mounting.valid()) return false;
+
+  StageMask affected = 0;
+  if (s.window != settings_.window) {
+    accelWindow_ = Window(s.window);
+    finalRoll_ = MovingAverageFilter(s.window);
+    finalPitch_ = MovingAverageFilter(s.window);
+    affected |= stageBit(MovingAverage) | stageBit(Final);
+  }
+  if (differs(s.standaloneRoll, settings_.standaloneRoll) || differs(s.standalonePitch, settings_.standalonePitch)) {
+    standaloneRoll_.configure(s.standaloneRoll.q, s.standaloneRoll.r);
+    standalonePitch_.configure(s.standalonePitch.q, s.standalonePitch.r);
+    lastGravityUs_ = -1;
+    affected |= stageBit(StandaloneKalman);
+  }
+  if (differs(s.hybridRoll, settings_.hybridRoll) || differs(s.hybridPitch, settings_.hybridPitch)) {
+    hybridRoll_.configure(s.hybridRoll.q, s.hybridRoll.r);
+    hybridPitch_.configure(s.hybridPitch.q, s.hybridPitch.r);
+    resetFinalWindow();
+    affected |= stageBit(Hybrid) | stageBit(Final);
+  }
+  if (s.alpha != settings_.alpha) {
+    roll_.configure(s.alpha);
+    pitch_.configure(s.alpha);
+    resetFusion();
+    affected |= kAllStages & ~kAccelStages;
+  }
+  if (s.mounting.x != settings_.mounting.x || s.mounting.y != settings_.mounting.y ||
+      s.mounting.z != settings_.mounting.z) {
+    reset();
+    affected = kAllStages;
+  }
   settings_ = s;
-  roll_.configure(s.alpha);
-  pitch_.configure(s.alpha);
-  standalone_.configure(s.q, s.r);
-  hybrid_.configure(s.q, s.r);
-  accelWindow_ = Window(s.window);
-  fusionWindow_ = Window(s.window);
-  clearBaseline();
-  reset();
+  if (affected) clearBaseline(affected);
   return true;
 }
 
@@ -41,19 +68,30 @@ Angles InclinationPipeline::Window::update(Angles a) {
   return z.ready() ? averaged : Angles{};
 }
 
-void InclinationPipeline::resetFusion() {
-  lastFusionGravityUs_ = 0;
+void InclinationPipeline::resetFinalWindow() {
+  finalRoll_.reset();
+  finalPitch_.reset();
+}
+
+void InclinationPipeline::resetFusedOrientation() {
+  lastFusionGravityUs_ = -1;
   roll_.reset();
   pitch_.reset();
-  hybrid_.reset();
-  fusionWindow_.reset();
+  hybridRoll_.reset();
+  hybridPitch_.reset();
+  resetFinalWindow();
+}
+
+void InclinationPipeline::resetFusion() {
+  resetFusedOrientation();
   stationarySamples_ = 0;
 }
 
 void InclinationPipeline::reset() {
   haveSample_ = false;
-  lastGravityUs_ = 0;
-  standalone_.reset();
+  lastGravityUs_ = -1;
+  standaloneRoll_.reset();
+  standalonePitch_.reset();
   accelWindow_.reset();
   resetFusion();
 }
@@ -205,7 +243,7 @@ InclinationFrame InclinationPipeline::measure(const Sample& s, const Calibration
       for (auto& state : out.states) state = StageState::InvalidAcceleration;
     if (haveSample_) {
       accelWindow_.reset();
-      fusionWindow_.reset();
+      resetFinalWindow();
       stationarySamples_ = 0;
     }
     return out;
@@ -220,7 +258,7 @@ InclinationFrame InclinationPipeline::measure(const Sample& s, const Calibration
   if (haveSample_ && (s.sequence - lastSequence_ != 1 || elapsed > 3 * config::kSampleIntervalUs / 2)) {
     out.gap = true;
     accelWindow_.reset();
-    fusionWindow_.reset();
+    resetFinalWindow();
     stationarySamples_ = 0;
   }
   if (elapsed > config::kMaxFusionGapUs) reset();
@@ -242,9 +280,15 @@ InclinationFrame InclinationPipeline::measure(const Sample& s, const Calibration
   const bool trustworthy = !out.dynamic && !out.unsuitablePose;
   const auto geometryState = out.dynamic ? StageState::Dynamic : StageState::Pose;
   if (trustworthy) {
-    if (lastGravityUs_ && s.timeUs - lastGravityUs_ > config::kMaxFusionGapUs) standalone_.reset();
-    out.stages[StandaloneKalman] = {acc.roll, acc.pitch, standalone_.update(acc.tilt, periods(lastGravityUs_, s.timeUs))};
-    out.states[StandaloneKalman] = StageState::Ready;
+    if (lastGravityUs_ >= 0 && s.timeUs - lastGravityUs_ > config::kMaxFusionGapUs) {
+      standaloneRoll_.reset();
+      standalonePitch_.reset();
+    }
+    const float dtPeriods = periods(lastGravityUs_, s.timeUs);
+    const auto standalone = tilt::fromAxes(standaloneRoll_.update(acc.roll, dtPeriods),
+                                           standalonePitch_.update(acc.pitch, dtPeriods));
+    if (isfinite(standalone.tilt)) out.stages[StandaloneKalman] = standalone;
+    out.states[StandaloneKalman] = isfinite(standalone.tilt) ? StageState::Ready : StageState::WarmingUp;
     out.stages[MovingAverage] = accelWindow_.update(acc);
     out.states[MovingAverage] = isfinite(out.stages[MovingAverage].tilt) ? StageState::Ready : StageState::WarmingUp;
     lastGravityUs_ = s.timeUs;
@@ -268,10 +312,8 @@ InclinationFrame InclinationPipeline::measure(const Sample& s, const Calibration
                          : trustworthy ? StageState::WarmingUp : geometryState;
   out.states[Complementary] = out.states[Hybrid] = out.states[Final] = fusionState;
   if (c.gyroConfirmed && gyroValid && !out.unsuitablePose) {
-    if (lastFusionGravityUs_ && s.timeUs - lastFusionGravityUs_ > config::kMaxFusionGapUs) {
-      roll_.reset(); pitch_.reset(); hybrid_.reset(); fusionWindow_.reset();
-      lastFusionGravityUs_ = 0;
-    }
+    if (lastFusionGravityUs_ >= 0 && s.timeUs - lastFusionGravityUs_ > config::kMaxFusionGapUs)
+      resetFusedOrientation();
     const Vec3 rate = roll_.initialized() && pitch_.initialized()
                           ? tilt::eulerRates(roll_.angle(), pitch_.angle(), gyro) : gyro;
     // A missing sample provides no integral of its angular velocity.
@@ -283,23 +325,33 @@ InclinationFrame InclinationPipeline::measure(const Sample& s, const Calibration
       out.stages[Complementary] = fused;
       out.states[Complementary] = trustworthy ? StageState::Ready : StageState::Prediction;
       if (trustworthy) {
-        out.stages[Hybrid] = {x, y, hybrid_.update(fused.tilt, periods(lastFusionGravityUs_, s.timeUs))};
-        out.states[Hybrid] = StageState::Ready;
-        out.stages[Final] = fusionWindow_.update(out.stages[Hybrid]);
-        out.ready = isfinite(out.stages[Final].tilt);
-        out.states[Final] = out.ready ? StageState::Ready : StageState::WarmingUp;
+        // Complementary already integrated gyro, so this pass only estimates from its roll and pitch.
+        const float dtPeriods = periods(lastFusionGravityUs_, s.timeUs);
+        const auto hybrid = tilt::fromAxes(hybridRoll_.update(x, dtPeriods), hybridPitch_.update(y, dtPeriods));
+        if (isfinite(hybrid.tilt)) {
+          out.stages[Hybrid] = hybrid;
+          out.states[Hybrid] = StageState::Ready;
+          const float finalX = finalRoll_.update(hybrid.roll);
+          const float finalY = finalPitch_.update(hybrid.pitch);
+          if (finalRoll_.ready() && finalPitch_.ready()) {
+            out.stages[Final] = tilt::fromAxes(finalX, finalY);
+            out.ready = isfinite(out.stages[Final].tilt);
+            if (out.ready) out.states[Final] = StageState::Ready;
+          }
+        } else {
+          resetFinalWindow();
+        }
         lastFusionGravityUs_ = s.timeUs;
       } else {
         out.gyroPrediction = true;
-        fusionWindow_.reset();
+        resetFinalWindow();
       }
     } else {
       if (trustworthy) out.states[Complementary] = out.states[Hybrid] = out.states[Final] = StageState::Pose;
-      roll_.reset(); pitch_.reset(); hybrid_.reset(); fusionWindow_.reset();
+      resetFusedOrientation();
     }
   } else {
-    roll_.reset(); pitch_.reset(); hybrid_.reset(); fusionWindow_.reset();
-    lastFusionGravityUs_ = 0;
+    resetFusedOrientation();
   }
 
   return out;
@@ -318,14 +370,13 @@ InclinationFrame InclinationPipeline::update(const Sample& s, const CalibrationD
       !out.dynamic && !out.unsuitablePose && upright(out.stages[selected]))
     out.relative = baseline_.relative(selected, out.stages[selected]);
   if (baseline_.has(Final) && out.ready) {
-    const auto final = out.stages[Final];
-    const auto reference = baseline_.angles[Final];
+    const auto relative = selected == Final ? out.relative : baseline_.relative(Final, out.stages[Final]);
     const float threshold = settings_.thresholdDeg;
     out.alertReady = isfinite(threshold) && threshold > 0;
     if (out.alertReady) {
-      if (fabsf(tilt::wrap180(final.roll - reference.roll)) >= threshold) out.alertAxes |= 1;
-      if (fabsf(final.pitch - reference.pitch) >= threshold) out.alertAxes |= 2;
-      if (fabsf(final.tilt - reference.tilt) >= threshold) out.alertAxes |= 4;
+      if (fabsf(relative.roll) >= threshold) out.alertAxes |= 1;
+      if (fabsf(relative.pitch) >= threshold) out.alertAxes |= 2;
+      if (relative.tilt >= threshold) out.alertAxes |= 4;
     }
   }
   return out;

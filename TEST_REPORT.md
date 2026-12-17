@@ -1,6 +1,48 @@
 # Báo cáo kỹ thuật MPU6050
 
-## Baseline nhiều mẫu và Accuracy tương đối
+## Kalman độc lập trên roll và pitch
+
+So với bản `8194a7f`, Kalman Standalone lọc roll/pitch từ gia tốc đã hiệu chỉnh và vẫn chạy khi gyro chưa xác nhận. Complementary + Kalman lọc roll/pitch của Complementary bằng một cặp Kalman độc lập khác. Hybrid Final lấy trung bình trượt trên hai đầu ra đó rồi dựng Z từ cặp góc cuối cùng. Bản trước lọc Kalman trên Z tuyệt đối, nên X/Y và Z tương đối bỏ qua tầng Kalman.
+
+- **InclinationPipeline** quản lý bốn Kalman vô hướng và hai cửa sổ của Hybrid Final. **KalmanFilter** kiểm tra tham số, khởi tạo bằng mẫu hợp lệ đầu tiên, tăng hiệp phương sai theo Δt thực và giữ phép cập nhật vô hướng. **TiltCalculator** dựng trọng lực từ roll/pitch và dùng `atan2(hypot(gx, gy), gz)` để tính Z tuyệt đối.
+- Baseline vẫn dùng 250 khung tĩnh chung và vector riêng theo nhánh. Hiển thị, Accuracy tương đối và cảnh báo Hybrid Final dùng `wrap180(roll − roll₀)`, `pitch − pitch₀` và `atan2(|g₀ × g|, g₀ · g)`. Dữ liệu Z được tính từ cùng tư thế X/Y. Cấu hình mới chỉ vô hiệu hóa baseline phụ thuộc tham số đã đổi. DLPF và hiệu chuẩn tiếp tục qua đường điều khiển và reset hiện có.
+- **Config.h** giữ **50 Hz**, **20 ms**, **α = 0,98**, **Q = 0,001 °² mỗi 20 ms** và **R = 0,03 °²** cho từng Kalman, **N = 10**, **DLPF CFG 4**. Bốn cặp Q/R đặt riêng được. Lệnh Serial `F` vẫn đặt Q/R chung. Complementary là tầng tích phân gyro. Kalman chỉ dự đoán hiệp phương sai và cập nhật theo góc đo. Việc ghép hai tầng tạo tương quan theo thời gian, nên kết quả dưới đây chỉ đánh giá trên các tín hiệu đã thử.
+- **tests/test_dsp.cpp** kiểm tra trạng thái từng trục, độc lập giữa hai nhánh, thời gian 24 ms từ timestamp 0, hướng trọng lực, thay đổi có dấu ở hai trục, Accuracy với baseline khác 0°, mất mẫu, đổi cấu hình và hồi phục. Hồi quy tổng cộng **12 nhóm DSP/baseline/accuracy**, driver, runtime và dashboard đều qua. Ca tĩnh tổng hợp 180.000 khung kiểm tra hành vi dài hạn khi bias đã hiệu chỉnh.
+- Build firmware công khai bằng Arduino CLI cho **ESP32 Dev Module**, ESP32 Arduino Core **3.3.11**, `--warnings all`. SHA-256 của **32 tệp firmware** khớp workspace. Flash dùng **1.042.256 byte (79%)**, tăng **836 byte**. RAM tĩnh dùng **82.152 byte (25%)**, tăng **200 byte**. DSP dùng đối tượng và bộ đệm vòng kích thước cố định.
+
+### So sánh cùng luồng mẫu tổng hợp
+
+Chạy `python tests/run_tests.py --benchmark` hoặc truyền đường dẫn thư mục `src` của `8194a7f` sau `--benchmark`. Hai bản nhận cùng đầu vào. Thử tĩnh tại roll/pitch 0,60°/−0,30°, bias gyro 12/−17/6 °/s được trừ, nhiễu gia tốc tương quan giữa hai trục và xung 1,4° mỗi 173 mẫu. Bỏ 500 mẫu đầu, thống kê Z tuyệt đối trên 2.500 mẫu so với Z lý tưởng 0,67082°. Số liệu góc tính bằng độ.
+
+| Nhánh và phiên bản | MAE | RMSE | Sai số cực đại | SD | Peak-to-peak | Bias |
+|---|---:|---:|---:|---:|---:|---:|
+| Raw / Calibrated, cả hai bản | 0,08243 | 0,13818 | 1,49381 | 0,13794 | 1,64359 | +0,00868 |
+| Complementary, cả hai bản | 0,01135 | 0,01507 | 0,05069 | 0,01278 | 0,07031 | +0,00800 |
+| Kalman Standalone, `8194a7f` | 0,02777 | 0,04297 | 0,27968 | 0,04209 | 0,36828 | +0,00870 |
+| Kalman Standalone, bản mới | 0,02735 | 0,04170 | 0,26994 | 0,04089 | 0,35857 | +0,00820 |
+| Complementary + Kalman, cả hai bản | 0,01092 | 0,01444 | 0,04660 | 0,01203 | 0,06327 | +0,00799 |
+| Moving Average, cả hai bản | 0,02938 | 0,04490 | 0,21475 | 0,04405 | 0,31990 | +0,00870 |
+| Hybrid Final, cả hai bản | 0,01081 | 0,01430 | 0,04633 | 0,01187 | 0,06189 | +0,00798 |
+
+Bước roll 0,50° từ baseline ngang dùng xung gyro lý tưởng trong một chu kỳ. Mốc 0 s là mẫu đầu tiên sau bước. Mỗi ô ghi **Z tuyệt đối / Z tương đối**. Thời gian ổn định là lúc vào và giữ trong dải ±2% đến hết cửa sổ 10 s. Cả hai bản ghi overshoot 0,00000° trong ca này.
+
+| Nhánh | t90 trước (s) | t90 mới (s) | Ổn định trước (s) | Ổn định mới (s) |
+|---|---:|---:|---:|---:|
+| Kalman Standalone | 0,24 / 0,00 | 0,24 / 0,24 | 0,42 / 0,00 | 0,42 / 0,42 |
+| Complementary + Kalman | 0,24 / 0,00 | 0,24 / 0,24 | 0,42 / 0,00 | 0,42 / 0,42 |
+| Hybrid Final | 0,34 / 0,18 | 0,34 / 0,34 | 0,52 / 0,18 | 0,52 / 0,52 |
+
+Trong ca tĩnh này, Kalman Standalone giảm SD và sai số cực đại. Hai nhánh có Complementary cho thống kê Z tuyệt đối tương đương ở độ phân giải báo cáo. Chi phí của việc lọc nhất quán trên X/Y là đáp ứng Z tương đối chậm hơn. Với Hybrid Final, cửa sổ 10 mẫu bổ sung khoảng 0,10 s vào thời gian ổn định của bước thử so với Complementary + Kalman.
+
+Trên máy tính Windows với GCC 16.2.0 `-O2`, thời gian trung vị của `InclinationPipeline::update()` khi đã có baseline tăng từ **0,253 µs/khung** (0,249–0,276) lên **0,333 µs/khung** (0,329–0,341), qua 5 lượt × 300.000 khung mỗi bản. Phép đo bao gồm cập nhật bảy nhánh và Z tương đối của Hybrid Final. I²C, Wi-Fi và lịch FreeRTOS thuộc phép đo riêng trên bo.
+
+### Đối chứng còn lại
+
+Các CSV MATLAB trong thư mục dự án lân cận được sinh từ mô hình. Bảng tính telemetry có góc đầu ra X/Y/Z và mức pin. Đối chứng firmware cần chuỗi MPU6050 thô có timestamp và góc tham chiếu độc lập đồng bộ, để cả hai bản có thể xử lý cùng đầu vào.
+
+Khi có bộ đo **TOPCON GM-55**, thu **13 tư thế không gian × 5 lần lặp độc lập = 65 cặp đo** theo giao thức nghiên cứu. Lưu cấu hình lọc, nhiệt độ, trạng thái baseline, các timestamp hợp lệ chung và số đo tham chiếu. Đo thời gian xử lý và jitter trên ESP32 khi lấy mẫu 50 Hz. Các ngưỡng **MAE < 0,010°**, **RMSE < 0,015°** và **sai số tuyệt đối cực đại < 0,030°** chờ kiểm chứng bằng dữ liệu độc lập này.
+
+## Kết quả baseline nhiều mẫu và Accuracy tương đối ở `8194a7f`
 
 - Kiểm thử hồi quy tái hiện lỗi ghi baseline ngay từ một khung. **ReferenceCapture** trước đây đọc trực tiếp góc tuyệt đối của từng nhánh. Bản sửa chỉ lưu baseline sau 250 timestamp tĩnh chung trong tối đa 15 giây. Mỗi nhánh có trung bình roll đã unwrap, pitch và góc Z tuyệt đối, cùng vector trọng lực trung bình đã chuẩn hóa. Mẫu lỗi ngắn bị bỏ qua. Chuyển động làm bỏ phần đang tích lũy. Hủy hoặc hết hạn giữ baseline đã ghi.
 - Accuracy cố định chế độ đo và bản chụp baseline khi bắt đầu. Test với baseline roll **−1,500°**, góc đo tuyệt đối **−0,990°** và tham chiếu tương đối **+0,500°** cho góc đo tương đối **+0,510°** và MAE, RMSE, sai số cực đại và bias đều **0,010°** trên một mẫu. Cùng dữ liệu trong Absolute với giá trị nhập **+0,500°** cho MAE **1,490°**. Z Relative hiện **N/A** nếu thiếu cả tổng nghiêng chuẩn trực tiếp lẫn hình học độc lập để suy ra.
@@ -21,7 +63,7 @@
 
 Hãng công bố độ lệch zero-rate ban đầu ±20 °/s ở 25 °C. Firmware dùng giới hạn kiểm tra bias ±25 °/s mỗi trục để loại giá trị bất hợp lý. Ba điều kiện tĩnh là chuẩn trọng lực, thay đổi gyro/hướng trọng lực so với đầu đoạn và SD trong cửa sổ 50 mẫu lẫn toàn phiên. Giữ IMU cố định là điều kiện vật lý cần thiết, vì yaw quay đều có thể không phân biệt được với bias tĩnh bằng IMU 6 trục. Nhiệt độ lúc ước lượng bias là nhiệt độ die đo được. [Đặc tính MPU-6000/MPU-6050, mục 6.1](https://www.ic-components.se/files/bb/MPU-6050.pdf#page=12)
 
-## Phương pháp và tham số
+### Phương pháp và tham số của phiên 227d72d
 
 Đối chiếu trực tiếp công thức (4)–(17) và phần kiểm chứng thực nghiệm trong **CTUJoISD-inclination monitoring system_Revised-04-11-26.docx**. Bài báo lấy 2.000 mẫu hiệu chuẩn offset trên mặt phẳng chuẩn ở 25 °C. Firmware chỉ cho lấy offset mức ngang qua **ACC LEVEL** khi người dùng có gá ngang độc lập. Hệ số scale dùng kết quả hiệu chuẩn sáu mặt nhập qua **ACC**. Baseline lưu tư thế đo riêng.
 
@@ -30,7 +72,7 @@ Hãng công bố độ lệch zero-rate ban đầu ±20 °/s ở 25 °C. Firmwar
 - Xác minh FS_SEL = 0 và AFS_SEL = 0, tương ứng 131 LSB/(°/s) và 16.384 LSB/g. **DLPF_CFG = 4** có băng thông danh định 20 Hz cho gyro và 21 Hz cho accelerometer. **SMPLRT_DIV = 9** khi DLPF bật và **79** khi tắt, cho ODR gyro 100 Hz. ESP32 đọc khung mới theo tín hiệu data-ready ở 50 Hz. [Bản đồ thanh ghi MPU-6000/MPU-6050](https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Register-Map.pdf)
 - Median và bù nhiệt thực nghiệm được gỡ khỏi build ESP32. Công thức xấp xỉ góc nhỏ và kết quả đối chứng trước đây ở [báo cáo phiên d58b6c4](https://github.com/Tower-Monitoring-System/read-value-mpu6050-sensor/blob/d58b6c47147597d508089eaf3fb8cee4858f26ae/TEST_REPORT.md). Ở roll/pitch 45°/45°, hình học cho 60°, ví dụ xấp xỉ từ hai góc hướng theo bài báo cho khoảng 54,08°.
 
-## Kiểm thử trên máy tính
+### Kiểm thử trên máy tính của phiên 227d72d
 
 - **Arduino CLI**, board **ESP32 Dev Module** trên ESP32 Arduino Core 3.3.11, build với **--warnings all** thành công. SHA-256 của 32 tệp firmware khớp với workspace. Bản build bỏ cấu hình Wi-Fi cục bộ. Firmware dùng **1.035.324 byte flash (78%)** và **78.776 byte RAM tĩnh (24%)**. Thống kê theo từng nhánh cần thêm RAM tĩnh. Việc gỡ các nhánh thử nghiệm giảm số phép tính mỗi mẫu. Chưa đo thời gian thực thi bản này trên bo.
 - **python tests/run_tests.py** với GCC C++17 và kiểm tra cảnh báo nghiêm ngặt. Tám nhóm DSP/accuracy và hai bài kiểm thử tích hợp driver/runtime. Kiểm thử dữ liệu hợp lệ, No Ready, AD0, bão hòa gyro, tắt/mở DLPF, mất kết nối và phục hồi. Runtime mô phỏng 0–3 client đọc, lệnh đổi bộ lọc, hiệu chuẩn, baseline có xác nhận và hai slot bị bỏ qua. Jitter vật lý và chi phí Wi-Fi nằm ngoài đồng hồ mô phỏng.
@@ -48,7 +90,7 @@ Hãng công bố độ lệch zero-rate ban đầu ±20 °/s ở 25 °C. Firmwar
 | Moving Average | 0,04405 | 0,31990 |
 | Hybrid Final | 0,01187 | 0,06189 |
 
-## Đối chứng trên bo thật
+### Đối chứng trên bo thật của phiên 227d72d
 
 COM6 trả log của firmware đã cài. Theo yêu cầu, phiên này chỉ build và chạy kiểm thử trên máy tính. Độ chính xác MAE khoảng 0,010°, RMSE khoảng 0,015° và sai số cực đại khoảng 0,030° vẫn là mục tiêu đối chứng. Để so sánh cần thu 50 Hz ở chín mức ±1° với chuẩn độc lập, tại các mức nhiệt đã biết, sau thời gian ổn định và dưới 0–3 client Wi-Fi. Ghi số mẫu chung, MAE/RMSE, bias, SD, cực đại, drift, thời gian đáp ứng, jitter, deadline, heap và stack. Chỉ tinh chỉnh DLPF, α, Q/R và N trên tập huấn luyện riêng rồi đánh giá lại trên dữ liệu giữ lại.
 

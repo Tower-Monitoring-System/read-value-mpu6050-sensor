@@ -1,5 +1,5 @@
 # KalmanFilter
 
-**update(z, elapsedPeriods)** dùng mô hình random walk scalar đối với góc không gian. Mẫu đầu tiên đặt state bằng giá trị đo và P bằng R. Sau đó dùng P' = P + Q × số chu kỳ, K = P'/(P' + R), cập nhật state bằng innovation và cập nhật P theo K × R, tương đương (1 − K) × P'. **reset()** chuẩn bị bắt đầu lại từ mẫu hợp lệ kế tiếp. Đầu vào Q/R tính theo độ bình phương, với Q quy về một chu kỳ danh định.
+**update(measurement, elapsedPeriods)** ước lượng một trục góc theo mô hình random walk vô hướng. Mẫu hợp lệ đầu tiên đặt góc bằng số đo và P bằng R. Sau đó dùng P′ = P + Q × Δt/20 ms và K = P′/(P′ + R). Góc cập nhật bằng góc trước cộng K nhân sai lệch số đo. Cập nhật P = K × R tránh mất độ chính xác khi K gần 1. Q tính theo °² mỗi chu kỳ danh định và R tính theo °². **reset()** khởi tạo lại từ mẫu hợp lệ kế tiếp.
 
-Pipeline dùng đối tượng độc lập cho góc gia tốc, góc hợp nhất và mỗi nhánh thử nghiệm. Bias gyro được xử lý bởi hiệu chuẩn.
+Standalone nhận roll/pitch gia tốc đã hiệu chỉnh. Complementary + Kalman nhận roll/pitch đã hợp nhất với gyro. Mỗi cặp dùng hai đối tượng độc lập với Q/R, trạng thái và hiệp phương sai riêng. Chuỗi Complementary + Kalman xử lý số đo có tương quan theo thời gian. Chất lượng của chuỗi cần được đánh giá qua đáp ứng và tham chiếu độc lập.

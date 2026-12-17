@@ -1,5 +1,6 @@
 #pragma once
 
+#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -14,7 +15,15 @@ constexpr uint32_t kSampleIntervalUs = 20000;
 constexpr float kSampleRateHz = 1000000.0f / kSampleIntervalUs;
 constexpr int64_t kMaxFusionGapUs = 55000;
 constexpr float kComplementaryAlpha = 0.98f;
-constexpr float kKalmanQ = 0.001f, kKalmanR = 0.03f;
+struct KalmanParameters {
+  float q, r; // Q in deg² per nominal sample period, R in deg².
+  constexpr bool valid() const { return q >= 0 && q <= FLT_MAX && r > 0 && r <= FLT_MAX; }
+};
+constexpr KalmanParameters kKalmanDefaults{0.001f, 0.03f};
+constexpr KalmanParameters kStandaloneRollKalman = kKalmanDefaults;
+constexpr KalmanParameters kStandalonePitchKalman = kKalmanDefaults;
+constexpr KalmanParameters kHybridRollKalman = kKalmanDefaults;
+constexpr KalmanParameters kHybridPitchKalman = kKalmanDefaults;
 constexpr size_t kMovingAverageSize = 10;
 constexpr float kAlertThresholdDeg = 0.30f;
 constexpr float kGravityToleranceG = 0.10f;
@@ -54,6 +63,8 @@ constexpr uint8_t kApAddress[4] = {192, 168, 4, 1};
 constexpr uint8_t kApChannel = 1, kApMaxClients = 3;
 
 static_assert(kSampleIntervalUs > 0 && kMovingAverageSize > 0, "Invalid sample configuration");
+static_assert(kStandaloneRollKalman.valid() && kStandalonePitchKalman.valid() &&
+              kHybridRollKalman.valid() && kHybridPitchKalman.valid(), "Invalid Kalman Q/R");
 static_assert(kDlpf >= 1 && kDlpf <= 6, "Choose an enabled MPU6050 DLPF setting");
 static_assert(kDisplayDecimals <= 6, "Display precision exceeds telemetry precision");
 static_assert(sizeof(kApSsid) >= 2 && sizeof(kApSsid) <= 33, "AP SSID must be 1 to 32 bytes");

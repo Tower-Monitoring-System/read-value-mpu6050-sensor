@@ -7,13 +7,15 @@ import tempfile
 
 
 def main():
+    root = Path(__file__).resolve().parents[1]
+    source = root / "src"
     parser = argparse.ArgumentParser()
     parser.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
     parser.add_argument("--replay", type=Path)
+    parser.add_argument("--benchmark", nargs="?", type=Path, const=source, metavar="SOURCE",
+                        help="run the same benchmark against current or alternate src directory")
     options = parser.parse_args()
 
-    root = Path(__file__).resolve().parents[1]
-    source = root / "src"
     modules = (
         "ComplementaryFilter", "KalmanFilter", "MovingAverageFilter",
         "InclinationPipeline", "SensorCalibration", "SignalStatistics",
@@ -24,6 +26,16 @@ def main():
     env["PATH"] = os.pathsep.join([compiler_dir, env["PATH"]])
     with tempfile.TemporaryDirectory(prefix="mpu6050-tests-") as directory:
         executable = Path(directory) / ("test_dsp.exe" if os.name == "nt" else "test_dsp")
+        if options.benchmark:
+            source = options.benchmark.resolve()
+            subprocess.run([
+                options.cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+                "-I", source, root / "tests" / "benchmark_filters.cpp",
+                *(source / module / (module + ".cpp") for module in modules),
+                "-o", executable,
+            ], check=True, env=env)
+            subprocess.run([executable], check=True, env=env)
+            return
         subprocess.run([
             options.cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
             "-I", source, root / "tests" / "test_dsp.cpp",

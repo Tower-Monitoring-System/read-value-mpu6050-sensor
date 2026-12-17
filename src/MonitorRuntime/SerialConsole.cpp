@@ -109,14 +109,16 @@ void SerialConsole::parse() {
              setting >= 0 && setting < imu::StageCount) {
     c.action = Action::Select;
     c.argument = setting;
-  } else if (sscanf(line_, "F %f %f %f %d %f %c", &c.filters.alpha, &c.filters.q, &c.filters.r,
+  } else if (sscanf(line_, "F %f %f %f %d %f %c", &c.filters.alpha, &c.filters.standaloneRoll.q,
+                    &c.filters.standaloneRoll.r,
                     &window, &c.filters.thresholdDeg, &extra) == 5 &&
              isfinite(c.filters.alpha) && c.filters.alpha >= 0 && c.filters.alpha < 1 &&
-             isfinite(c.filters.q) && c.filters.q >= 0 && isfinite(c.filters.r) && c.filters.r > 0 &&
+             c.filters.standaloneRoll.valid() &&
              isfinite(c.filters.thresholdDeg) && c.filters.thresholdDeg > 0 &&
              window > 0 && static_cast<size_t>(window) <= config::kMovingAverageSize) {
     c.action = Action::FilterParameters;
     c.filters.window = window;
+    c.filters.standalonePitch = c.filters.hybridRoll = c.filters.hybridPitch = c.filters.standaloneRoll;
   } else if (sscanf(line_, "ACC %f %f %f %f %f %f %c", &c.accel.offsetG.x, &c.accel.offsetG.y,
                     &c.accel.offsetG.z, &c.accel.scale.x, &c.accel.scale.y, &c.accel.scale.z,
                     &extra) == 6 && c.accel.valid()) {

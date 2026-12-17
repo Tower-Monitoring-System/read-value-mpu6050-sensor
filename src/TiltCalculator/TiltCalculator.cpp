@@ -48,7 +48,8 @@ Angles paperAxes(Vec3 g) {
 Vec3 gravityVector(Angles angles) {
   const float roll = angles.roll / kDegreesPerRadian;
   const float pitch = angles.pitch / kDegreesPerRadian;
-  return {-sinf(pitch), sinf(roll) * cosf(pitch), cosf(roll) * cosf(pitch)};
+  const float cosPitch = cosf(pitch);
+  return {-sinf(pitch), sinf(roll) * cosPitch, cosf(roll) * cosPitch};
 }
 
 Vec3 eulerRates(float roll, float pitch, Vec3 rate) {

@@ -48,7 +48,10 @@ struct BaselineProgress {
 
 struct FilterSettings {
   float alpha = config::kComplementaryAlpha;
-  float q = config::kKalmanQ, r = config::kKalmanR;
+  config::KalmanParameters standaloneRoll = config::kStandaloneRollKalman;
+  config::KalmanParameters standalonePitch = config::kStandalonePitchKalman;
+  config::KalmanParameters hybridRoll = config::kHybridRollKalman;
+  config::KalmanParameters hybridPitch = config::kHybridPitchKalman;
   float thresholdDeg = config::kAlertThresholdDeg;
   size_t window = config::kMovingAverageSize;
   tilt::Mounting mounting{config::kMountingX, config::kMountingY, config::kMountingZ};
@@ -101,21 +104,27 @@ class InclinationPipeline {
   };
 
   FilterSettings settings_;
-  ComplementaryFilter roll_, pitch_;
-  KalmanFilter standalone_, hybrid_;
-  Window accelWindow_, fusionWindow_;
+  ComplementaryFilter roll_{settings_.alpha}, pitch_{settings_.alpha};
+  KalmanFilter standaloneRoll_{settings_.standaloneRoll.q, settings_.standaloneRoll.r};
+  KalmanFilter standalonePitch_{settings_.standalonePitch.q, settings_.standalonePitch.r};
+  KalmanFilter hybridRoll_{settings_.hybridRoll.q, settings_.hybridRoll.r};
+  KalmanFilter hybridPitch_{settings_.hybridPitch.q, settings_.hybridPitch.r};
+  Window accelWindow_{settings_.window};
+  MovingAverageFilter finalRoll_{settings_.window}, finalPitch_{settings_.window};
   Baseline baseline_;
   BaselineProgress capture_;
   BaselineAccumulator captureSum_[StageCount];
   Vec3 captureGravity_, captureGyro_, stationaryGravity_, stationaryGyro_;
   int64_t captureDeadlineUs_ = 0, captureEvidenceUs_ = 0;
   StageMask captureStages_ = 0;
-  int64_t lastUs_ = 0, lastGravityUs_ = 0, lastFusionGravityUs_ = 0;
+  int64_t lastUs_ = 0, lastGravityUs_ = -1, lastFusionGravityUs_ = -1;
   uint32_t lastSequence_ = 0;
   unsigned stationarySamples_ = 0;
   Stage captureSource_ = Final;
   bool haveSample_ = false, captureFallback_ = false, captureAnchored_ = false;
 
+  void resetFusedOrientation();
+  void resetFinalWindow();
   void evaluateStationary(Vec3 a, Vec3 gyro, bool gyroConfirmed, bool valid);
   InclinationFrame measure(const Sample& sample, const CalibrationData& calibration,
                            BaselineObservation& observation);
