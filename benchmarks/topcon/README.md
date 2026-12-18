@@ -1,7 +1,5 @@
 # TOPCON GM-55 synthetic reference benchmark
 
-**SIMULATED — NOT EXPERIMENTAL TOPCON GM-55 DATA**
-
 The host compiles the production C++ pipeline, filters and calibration. An independent Python fixture generates reference orientations and sensor acquisitions. All seven stages receive the same sample and timestamp in one production call. The Arduino sketch excludes the benchmark.
 
 ## Run
