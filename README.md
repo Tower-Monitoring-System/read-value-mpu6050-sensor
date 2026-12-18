@@ -49,6 +49,6 @@ Phiên đo chờ 5 giây rồi thu 30 hoặc 60 giây từ luồng 50 Hz trên c
 | D 0 hoặc D 1, M 0…6 | Tắt/bật DLPF, chọn chế độ đo |
 | F 0.98 0.001 0.03 10 0.30 | Đặt α, Q/R chung cho hai bộ Kalman theo đơn vị góc cũ, N và ngưỡng cảnh báo trong RAM |
 
-Chạy **python tests/run_tests.py** với GCC hoặc Clang C++17 và **node tests/test_dashboard.js**. Chạy **python tests/run_tests.py --benchmark** để đo nhiễu tĩnh, đáp ứng bước 0,5°, khả năng đo trên lưới tư thế và thời gian xử lý trên máy tính. Truyền thư mục `src` của phiên bản Euler `ba94035` sau `--benchmark` để đối chứng trên cùng đầu vào. [Báo cáo kiểm thử](TEST_REPORT.md) · [Ghi chú tích hợp Node](NODE_INTEGRATION.md)
+Chạy **python tests/run_tests.py** với GCC hoặc Clang C++17 và **node tests/test_dashboard.js**. Chạy **python tests/run_tests.py --benchmark** để đo nhiễu tĩnh, đáp ứng bước 0,5°, khả năng đo trên lưới tư thế và thời gian xử lý trên máy tính. Truyền thư mục `src` của phiên bản Euler `ba94035` sau `--benchmark` để đối chứng trên cùng đầu vào. [Báo cáo kiểm thử](TEST_REPORT.md).
 
 Chạy **python benchmarks/topcon/run.py** để đối chứng tổng hợp 13 tư thế × 5 lần lặp trên cả bảy nhánh, xuất CSV, JSON và biểu đồ, hoặc replay CSV đồng bộ từ phép đo thực. [Giao thức benchmark TOPCON GM-55](benchmarks/topcon/README.md)
