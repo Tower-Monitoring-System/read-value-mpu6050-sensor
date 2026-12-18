@@ -1,17 +1,5 @@
 # MPU6050 Inclination Monitor
 
-Firmware kiểm thử góc nghiêng cho ESP32-WROOM và MPU6050. Các nhánh DSP dùng cùng khung lấy mẫu 50 Hz. Dashboard chạy offline qua Wi-Fi AP.
-
-## Build và kết nối
-
-Dùng Arduino ESP32 Core **3.3.11**, board **ESP32 Dev Module**. Nối SDA **GPIO18**, SCL **GPIO19**, nguồn và I²C pull-up 3,3 V. Driver dò 0x68 và 0x69, dùng ±2 g và ±250 °/s. Chỉnh địa chỉ, chân bus và clock trong [Config.h](src/Config.h). Mặc định I²C 400 kHz. Khi kiểm tra đường bus dài hoặc không ổn định, có thể thử 100 kHz và ghi lại cấu hình.
-
-~~~sh
-arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all .
-~~~
-
-Mở Serial Monitor ở **115200 baud**, chọn **Newline**, gửi **WIFI**, nhập tên mạng và mật khẩu theo từng dòng rồi nhấn **EN/RESET**. Nếu chưa lưu cấu hình, firmware dùng mạng **MPU6050-Monitor** và in mật khẩu ngẫu nhiên lúc boot. Kết nối AP rồi mở [dashboard](http://192.168.4.1/). File tùy chọn **src/WifiLocal.h** được Git bỏ qua.
-
 ## Hiệu chuẩn và baseline
 
 - Giữ IMU đứng yên khi boot hoặc khi nhấn **Calibrate**. Đồng hồ 120 giây bắt đầu ở khung hợp lệ đầu tiên. 2.000 mẫu tĩnh cần khoảng 40 giây ở 50 Hz. Các khoảng gián đoạn tối đa 80 ms và tối đa 5 khung mất mỗi cửa sổ 50 mẫu được bỏ qua. Chuyển động thật hoặc độ nhiễu vượt ngưỡng làm kiểm tra tĩnh bắt đầu lại. Dashboard và API phân biệt lỗi bus, khung mất, norm trọng lực, nhiễu và bias ngoài miền. Có thể nhấn **Calibrate** lại sau timeout.
