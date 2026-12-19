@@ -1,5 +1,5 @@
 # MovingAverageFilter
 
-**update(value)** dùng bộ đệm vòng cố định và running sum với chi phí O(1). Mặc định cửa sổ 10 mẫu, có thể đặt kích thước từ 1 tới dung lượng khai báo trong Config. Dùng double cho tổng tích lũy. API có giá trị trung gian theo số mẫu thực đã nhận. Pipeline chỉ công bố kết quả cuối khi **ready()** và xóa cửa sổ khi chuỗi bị gián đoạn.
+`update(Vec3)` uses the Node's fixed-capacity vector ring buffer with a shared index and three double-precision running sums. Each update costs O(1). The sketch retains configurable window lengths from 1 through the capacity in Config, with a default of ten. The filter returns an empty direction until the window is full and invalid input does not advance the ring.
 
-Moving Average và Hybrid Final mỗi nhánh dùng ba cửa sổ cho ba thành phần của vector trọng lực đầu vào. Pipeline chuẩn hóa vector trung bình có hướng rõ rồi mới tính các góc. Cách này giữ được hướng đúng khi roll đi qua biên ±180°.
+Moving Average and Hybrid Final use independent windows. The pipeline normalizes the mean only when it has a clear direction. Averaging vectors preserves the correct direction when roll crosses ±180°.

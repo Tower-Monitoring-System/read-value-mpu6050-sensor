@@ -15,8 +15,15 @@ void publishOrientation(InclinationFrame& frame, Stage stage, Vec3 gravity, Stag
 Vec3 subtract(Vec3 a, Vec3 b) {
   return {a.x - b.x, a.y - b.y, a.z - b.z};
 }
+float squaredMagnitude(Vec3 vector) {
+  return vector.x * vector.x + vector.y * vector.y + vector.z * vector.z;
+}
 float periods(int64_t previous, int64_t now) {
   return previous >= 0 ? (now - previous) / static_cast<float>(config::kSampleIntervalUs) : 1.0f;
+}
+Vec3 averagedDirection(MovingAverageFilter& filter, Vec3 direction) {
+  const auto mean = filter.update(direction);
+  return magnitude(mean) >= config::kMovingAverageMinResultant ? tilt::normalized(mean) : Vec3{};
 }
 bool differs(config::KalmanParameters a, config::KalmanParameters b) {
   return a.q != b.q || a.r != b.r;
@@ -32,8 +39,9 @@ bool InclinationPipeline::configure(const FilterSettings& s) {
 
   StageMask affected = 0;
   if (s.window != settings_.window) {
-    accelWindow_ = Window(s.window);
-    finalWindow_ = Window(s.window);
+    accelWindow_ = MovingAverageFilter(s.window);
+    finalWindow_ = MovingAverageFilter(s.window);
+    lastFinalGravity_ = {};
     affected |= stageBit(MovingAverage) | stageBit(Final);
   }
   if (differs(s.standalone, settings_.standalone)) {
@@ -44,6 +52,7 @@ bool InclinationPipeline::configure(const FilterSettings& s) {
   if (differs(s.hybrid, settings_.hybrid)) {
     hybrid_.configure(s.hybrid);
     finalWindow_.reset();
+    lastFinalGravity_ = {};
     affected |= stageBit(Hybrid) | stageBit(Final);
   }
   if (s.alpha != settings_.alpha) {
@@ -61,17 +70,12 @@ bool InclinationPipeline::configure(const FilterSettings& s) {
   return true;
 }
 
-Vec3 InclinationPipeline::Window::update(Vec3 direction) {
-  const Vec3 mean{x.update(direction.x), y.update(direction.y), z.update(direction.z)};
-  if (!z.ready() || magnitude(mean) < config::kMovingAverageMinResultant) return {};
-  return tilt::normalized(mean);
-}
-
 void InclinationPipeline::resetFusedOrientation() {
   lastFusionGravityUs_ = -1;
   complementary_.reset();
   hybrid_.reset();
   finalWindow_.reset();
+  lastFinalGravity_ = {};
 }
 
 void InclinationPipeline::resetFusion() {
@@ -220,27 +224,33 @@ InclinationFrame InclinationPipeline::measure(const Sample& s, const Calibration
   if (!hasAcceleration(s.status)) {
     if (s.status == SampleStatus::Saturated)
       for (auto& state : out.states) state = StageState::InvalidAcceleration;
-    if (haveSample_) {
+    stationarySamples_ = 0;
+    // Keep the final window pending until a fresh sample can confirm the pose.
+    if (s.status != SampleStatus::I2cError && s.status != SampleStatus::NotReady) {
       accelWindow_.reset();
-      finalWindow_.reset();
-      stationarySamples_ = 0;
+      resetFusedOrientation();
     }
     return out;
   }
 
   const int64_t elapsed = haveSample_ ? s.timeUs - lastUs_ : config::kSampleIntervalUs;
-  if (haveSample_ && (elapsed <= 0 || s.sequence == lastSequence_)) {
+  const uint32_t slots = s.sequence - lastSequence_;
+  if (haveSample_ && (elapsed <= 0 || slots == 0)) {
     out.gap = true;
+    complementary_.reset();
+    accelWindow_.reset();
+    finalWindow_.reset();
+    lastFinalGravity_ = {};
+    stationarySamples_ = 0;
     for (auto& state : out.states) state = StageState::Gap;
     return out;
   }
-  if (haveSample_ && (s.sequence - lastSequence_ != 1 || elapsed > 3 * config::kSampleIntervalUs / 2)) {
-    out.gap = true;
+  out.gap = haveSample_ && (slots != 1 || elapsed > 3 * config::kSampleIntervalUs / 2);
+  if (out.gap) {
+    complementary_.reset();
     accelWindow_.reset();
-    finalWindow_.reset();
     stationarySamples_ = 0;
   }
-  if (elapsed > config::kMaxFusionGapUs) reset();
   lastUs_ = s.timeUs;
   lastSequence_ = s.sequence;
   haveSample_ = true;
@@ -258,7 +268,7 @@ InclinationFrame InclinationPipeline::measure(const Sample& s, const Calibration
     if (lastGravityUs_ >= 0 && s.timeUs - lastGravityUs_ > config::kMaxFusionGapUs) standalone_.reset();
     publishOrientation(out, StandaloneKalman, standalone_.update(calibrated, periods(lastGravityUs_, s.timeUs)),
                        StageState::WarmingUp);
-    publishOrientation(out, MovingAverage, accelWindow_.update(calibrated), StageState::WarmingUp);
+    publishOrientation(out, MovingAverage, averagedDirection(accelWindow_, calibrated), StageState::WarmingUp);
     lastGravityUs_ = s.timeUs;
   } else {
     out.states[StandaloneKalman] = out.states[MovingAverage] = StageState::Dynamic;
@@ -279,24 +289,48 @@ InclinationFrame InclinationPipeline::measure(const Sample& s, const Calibration
                          : trustworthy ? StageState::WarmingUp : StageState::Dynamic;
   out.states[Complementary] = out.states[Hybrid] = out.states[Final] = fusionState;
   if (c.gyroConfirmed && gyroValid) {
-    if (lastFusionGravityUs_ >= 0 && s.timeUs - lastFusionGravityUs_ > config::kMaxFusionGapUs)
+    const bool briefGap = out.gap && slots <= config::kMaxRecoverySlots &&
+                          elapsed <= config::kMaxRecoverySlots * config::kSampleIntervalUs;
+    const Vec3 change = subtract(calibrated, lastFinalGravity_);
+    // Reuse a window only when the first fresh observation confirms the previous pose.
+    const bool resume = briefGap && trustworthy && finalWindow_.ready() && tilt::hasDirection(lastFinalGravity_) &&
+                        squaredMagnitude(change) <= config::kMaxRecoveryChord * config::kMaxRecoveryChord;
+    if (!resume && lastFusionGravityUs_ >= 0 && s.timeUs - lastFusionGravityUs_ > config::kMaxFusionGapUs) {
       resetFusedOrientation();
-    // A missing sample provides no integral of its angular velocity.
-    const float dt = out.gap ? 0.0f : elapsed * 1e-6f;
-    const Vec3 fused = complementary_.update(trustworthy ? calibrated : Vec3{}, gyro, dt);
+    } else if (out.gap && !resume) {
+      finalWindow_.reset();
+      lastFinalGravity_ = {};
+    }
+
+    // Bypass gyro integration near rest to keep residual bias out of the Kalman observation.
+    constexpr float minRate = config::kComplementaryMinRateDps;
+    Vec3 fused = trustworthy ? calibrated : Vec3{};
+    const float speed2 = squaredMagnitude(gyro);
+    if (isfinite(speed2) && speed2 > minRate * minRate) {
+      const float dt = out.gap ? 0.0f : elapsed * 1e-6f;
+      const Vec3 estimate = complementary_.update(fused, gyro, dt);
+      if (tilt::hasDirection(estimate)) fused = estimate;
+      else complementary_.reset();
+    } else {
+      complementary_.reset();
+    }
     publishOrientation(out, Complementary, fused, fusionState);
     if (trustworthy && stageHasOrientation(out.states[Complementary])) {
       const Vec3 hybrid = hybrid_.update(fused, periods(lastFusionGravityUs_, s.timeUs));
       publishOrientation(out, Hybrid, hybrid, StageState::WarmingUp);
       if (stageHasOrientation(out.states[Hybrid]))
-        publishOrientation(out, Final, finalWindow_.update(hybrid), StageState::WarmingUp);
+        publishOrientation(out, Final, averagedDirection(finalWindow_, hybrid), StageState::WarmingUp);
       else finalWindow_.reset();
-      out.ready = stageHasOrientation(out.states[Final]);
+      lastFinalGravity_ = out.gravity[Final];
+      out.ready = !out.gap && stageHasOrientation(out.states[Final]);
       lastFusionGravityUs_ = s.timeUs;
     } else if (!trustworthy) {
       out.gyroPrediction = stageHasOrientation(out.states[Complementary]);
       if (out.gyroPrediction) out.states[Complementary] = StageState::Prediction;
+      // Keep diagnostic prediction out of the next accepted gravity observation.
+      complementary_.reset();
       finalWindow_.reset();
+      lastFinalGravity_ = {};
     } else {
       resetFusedOrientation();
     }

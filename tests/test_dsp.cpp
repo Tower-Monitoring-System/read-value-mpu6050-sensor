@@ -89,14 +89,21 @@ void individualFilters() {
   near(angle(k.update(direction(0.35f), largest)), 0.35);
   near(k.covariance(), 0.03);
 
-  MovingAverageFilter average;
-  for (unsigned i = 1; i <= 20; ++i) {
-    near(average.update(float(i)), (i + std::max(1u, i > 9 ? i - 9 : 0u)) / 2.0);
-    assert(average.ready() == (i >= 10));
+  MovingAverageFilter average(3);
+  assert(!tilt::hasDirection(average.update({1, -2, 3})));
+  assert(!tilt::hasDirection(average.update({NAN, 0, 0})));
+  assert(!tilt::hasDirection(average.update({2, -4, 6})));
+  assert(!average.ready());
+  for (unsigned i = 3; i <= 20; ++i) {
+    const float value = float(i);
+    const auto mean = average.update({value, -2 * value, 3 * value});
+    assert(average.ready());
+    near(mean.x, i - 1);
+    near(mean.y, -2.0 * (i - 1));
+    near(mean.z, 3.0 * (i - 1));
   }
-  assert(std::isnan(average.update(NAN)));
   average.reset();
-  near(average.update(301), 301);
+  assert(!tilt::hasDirection(average.update({301, 0, 0})));
   assert(!average.ready());
 
 }
@@ -245,7 +252,8 @@ void pipelineValidityAndBaseline() {
   frame = p.update(invalid, c);
   assert(!frame.ready && !frame.alertReady && std::isnan(frame.stages[Raw].roll));
   frame = p.update(sample(801, 0, 1, {200, 0, 0}), c);
-  assert(frame.gap && !frame.ready);
+  assert(frame.gap && !frame.ready && !frame.alertReady);
+  assert(frame.states[Final] == StageState::Ready);
   near(frame.stages[Complementary].roll, 0, 0.001);
   frame = p.update(sample(810, 0.25f, 0, {200, 0, 0}), c);
   assert(frame.gap && !frame.ready && frame.baselineSet);
@@ -257,7 +265,7 @@ void pipelineValidityAndBaseline() {
   Sample dynamic = sample(811, 0.25f);
   dynamic.accelerationG.z += 0.4f;
   frame = p.update(dynamic, c);
-  assert(frame.dynamic && frame.gyroPrediction && !frame.ready && !frame.alertReady);
+  assert(frame.dynamic && !frame.gyroPrediction && !frame.ready && !frame.alertReady);
   frame = p.update(sample(812, 100, 0), c);
   assert(frame.states[Hybrid] == StageState::Ready && !frame.ready);
   near(frame.stages[Raw].tilt, 100, 0.00005);
@@ -275,6 +283,50 @@ void pipelineValidityAndBaseline() {
   assert(frame.ready && frame.baselineStages == (kAccelStages & ~stageBit(MovingAverage)));
   settings.hybrid.r = NAN;
   assert(!p.configure(settings));
+}
+
+void nodeFusionContinuity() {
+  InclinationPipeline pipeline;
+  const auto calibration = calibrated();
+  unsigned sequence = 1;
+  const auto tick = [&](float roll, Vec3 rate = {}) {
+    return pipeline.update(sample(sequence++, roll, 0, rate), calibration);
+  };
+
+  for (unsigned i = 0; i < 80; ++i) {
+    const auto frame = tick(2, {0.4f, 0, 0});
+    near(tilt::separation(frame.gravity[Complementary], frame.gravity[Calibrated]), 0);
+  }
+  auto frame = tick(2, {4, 0, 0});
+  frame = tick(2, {4, 0, 0});
+  assert(tilt::separation(frame.gravity[Complementary], frame.gravity[Calibrated]) > 0.05f);
+  auto dynamic = sample(sequence++, 2, 0, {4, 0, 0});
+  dynamic.accelerationG.z += 0.4f;
+  frame = pipeline.update(dynamic, calibration);
+  assert(frame.gyroPrediction && !frame.ready && !frame.alertReady);
+  frame = tick(2, {4, 0, 0});
+  near(tilt::separation(frame.gravity[Complementary], frame.gravity[Calibrated]), 0);
+  for (unsigned i = 0; i < config::kMovingAverageSize; ++i) frame = tick(2, {0.4f, 0, 0});
+  near(tilt::separation(frame.gravity[Complementary], frame.gravity[Calibrated]), 0);
+  assert(frame.ready);
+
+  auto lost = sample(sequence++);
+  lost.status = SampleStatus::I2cError;
+  assert(!pipeline.update(lost, calibration).ready);
+  frame = tick(2);
+  assert(frame.gap && !frame.ready && frame.states[Final] == StageState::Ready);
+  assert(tick(2).ready);
+
+  sequence += 3;
+  frame = tick(4);
+  assert(frame.gap && frame.states[Final] == StageState::WarmingUp);
+  for (unsigned i = 1; i < config::kMovingAverageSize; ++i) frame = tick(4);
+  assert(frame.ready);
+  near(frame.stages[Final].roll, 4);
+
+  sequence += config::kMaxRecoverySlots;
+  frame = tick(4);
+  assert(frame.gap && frame.states[Final] == StageState::WarmingUp);
 }
 
 void vectorKalman() {
@@ -935,8 +987,9 @@ int main(int argc, char** argv) {
   singularBaselineAndAccuracy();
   pipelineValidityAndBaseline();
   vectorKalman();
+  nodeFusionContinuity();
   baselineCapture();
   comparison();
   if (argc == 2) replay(argv[1]);
-  std::puts("14 DSP, baseline and accuracy test groups passed");
+  std::puts("15 DSP, baseline and accuracy test groups passed");
 }

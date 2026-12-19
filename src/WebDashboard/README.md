@@ -1,11 +1,11 @@
 # WebDashboard
 
-**WebDashboard** phục vụ HTML, CSS và JavaScript nhúng. **GET /api/snapshot** đánh dấu snapshot hết hạn sau 400 ms. Từng phần tử **stages** có ID, tên, X/Y/Z trong **value**, timestamp, sample count, valid, state, reason và continuity để ngắt đồ thị qua gián đoạn. Giá trị không hợp lệ là JSON null.
+The ESP32 serves embedded HTML, CSS, and JavaScript. `GET /api/snapshot` marks a snapshot stale after 400 ms. Each `stages` entry provides the ID, name, XYZ values, timestamp, sample count, validity, state, reason, and continuity counter. The chart uses continuity to break lines across gaps. Invalid values are JSON null.
 
-**POST /api/control** trả 202 cùng ID khi đã vào queue. **GET /api/command?id=…** cho biết đang chờ, đã áp dụng, bị từ chối hoặc hết hạn. Kết quả có lý do và trạng thái cập nhật. Firmware giữ 16 biên nhận gần nhất.
+`POST /api/control` returns 202 and an ID when the command is queued. `GET /api/command?id=…` reports queued, applied, rejected, or expired status with its reason. The firmware keeps the 16 most recent receipts.
 
-Trình duyệt poll khoảng 8 Hz và giữ tối đa 960 khung cho mọi stage. Dừng hoặc xóa chart chỉ tác động tab hiện tại. Accuracy Test hiển thị số mẫu hợp lệ và các chỉ số trên một stage cố định, giữ kết quả đủ metadata để tải JSON sau khi hoàn tất.
+The browser polls at about 8 Hz and retains up to 960 chart frames for all stages. Pause and Clear affect only the current tab. Accuracy Test shows sample counts and metrics for a fixed stage and preserves the completed capture metadata for JSON download.
 
-Các lệnh cũ tự chọn Relative khi có baseline hoặc Absolute khi chưa có. API nhận thêm chế độ và tùy chọn tư thế đầu độc lập của TOPCON theo cú pháp **reference-start X Y seconds Z [auto|absolute|relative] [originRoll originPitch]**. Dùng **nan** cho trục chưa có chuẩn và **auto** ở trường Z để suy ra khi đủ hình học. Ví dụ **reference-start 0.5 0 60 auto relative -1.5 25** dùng roll/pitch ban đầu TOPCON là −1,5° và 25°. Lệnh **reference-no-angle 30|60 [mode]** chạy thống kê độ ổn định.
+The default comparison mode is Relative when a baseline is available and Absolute otherwise. The API accepts `reference-start X Y seconds Z [auto|absolute|relative] [originRoll originPitch]`. Use `nan` for an unavailable reference axis and `auto` for Z when independent geometry is available. For example, `reference-start 0.5 0 60 auto relative -1.5 25` supplies TOPCON origin roll −1.5° and pitch 25°. Use `reference-no-angle 30|60 [mode]` for stability statistics.
 
-Lệnh **baseline** hoặc **baseline-accel** trả biên nhận khi bắt đầu chụp. Theo dõi **baselineCapture** trong snapshot để biết khi firmware đã lưu. **baseline-cancel** hủy phần đang tích lũy. JSON phiên Accuracy chứa chế độ đã cố định, thông tin baseline và bit tham gia được phản ánh qua số mẫu theo từng nhánh.
+`baseline` or `baseline-accel` returns a receipt when capture starts. Check `baselineCapture` in the snapshot for completion. `baseline-cancel` cancels the in-progress capture. Accuracy JSON includes the fixed comparison mode, baseline details, and each stage's sample counts.

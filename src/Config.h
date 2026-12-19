@@ -15,6 +15,9 @@ constexpr uint32_t kSampleIntervalUs = 20000;
 constexpr float kSampleRateHz = 1000000.0f / kSampleIntervalUs;
 constexpr int64_t kMaxFusionGapUs = 55000;
 constexpr float kComplementaryAlpha = 0.98f;
+constexpr float kComplementaryMinRateDps = 0.50f;
+constexpr uint32_t kMaxRecoverySlots = 5;
+constexpr float kMaxRecoveryChord = 0.0174531f; // Unit-vector distance for a 1-degree change.
 struct KalmanParameters {
   float q, r; // Unit gravity tangent variance. Q is per nominal sample period.
   constexpr bool valid() const { return q >= 0 && q <= FLT_MAX && r > 0 && r <= FLT_MAX; }

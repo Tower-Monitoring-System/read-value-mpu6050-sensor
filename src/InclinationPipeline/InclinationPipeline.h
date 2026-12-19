@@ -96,12 +96,6 @@ class InclinationPipeline {
   BaselineProgress baselineProgress() const { return capture_; }
 
  private:
-  struct Window {
-    explicit Window(size_t size) : x(size), y(size), z(size) {}
-    void reset() { x.reset(); y.reset(); z.reset(); }
-    Vec3 update(Vec3 direction);
-    MovingAverageFilter x, y, z;
-  };
   struct BaselineObservation {
     Vec3 gravity, gyro;
     bool usable = false, gyroConfirmed = false, saturated = false;
@@ -113,10 +107,11 @@ class InclinationPipeline {
   FilterSettings settings_;
   ComplementaryFilter complementary_{settings_.alpha};
   KalmanFilter standalone_{settings_.standalone}, hybrid_{settings_.hybrid};
-  Window accelWindow_{settings_.window}, finalWindow_{settings_.window};
+  MovingAverageFilter accelWindow_{settings_.window}, finalWindow_{settings_.window};
   Baseline baseline_;
   BaselineProgress capture_;
   BaselineAccumulator captureSum_[StageCount];
+  Vec3 lastFinalGravity_;
   Vec3 captureGravity_, captureGyro_, stationaryGravity_, stationaryGyro_;
   int64_t captureDeadlineUs_ = 0, captureEvidenceUs_ = 0;
   StageMask captureStages_ = 0;
